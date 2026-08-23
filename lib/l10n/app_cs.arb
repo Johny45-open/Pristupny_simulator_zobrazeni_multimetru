@@ -69,5 +69,8 @@
   "beepModeSingle": "Jednorázově při přetečení",
   "beepModePeriodic": "Opakovaně při přetečení",
   "beepPeriod": "Perioda opakování {seconds} s",
-  "beepPeriodLabel": "Perioda pípání (s)"
+  "beepPeriodLabel": "Perioda pípání (s)",
+  "engineeringScalingTitle": "Inženýrské škálování 1000 → 1",
+  "engineeringScalingOn": "Zapnuto (1000 mV = 1 V)",
+  "engineeringScalingOff": "Vypnuto"
 }

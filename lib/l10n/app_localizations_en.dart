@@ -237,4 +237,13 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get beepPeriodLabel => 'Beep period (s)';
+
+  @override
+  String get engineeringScalingTitle => 'Engineering scaling 1000 → 1';
+
+  @override
+  String get engineeringScalingOn => 'On (1000 mV = 1 V)';
+
+  @override
+  String get engineeringScalingOff => 'Off';
 }

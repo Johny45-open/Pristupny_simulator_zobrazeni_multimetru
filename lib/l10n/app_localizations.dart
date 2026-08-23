@@ -517,6 +517,24 @@ abstract class AppLocalizations {
   /// In cs, this message translates to:
   /// **'Perioda pípání (s)'**
   String get beepPeriodLabel;
+
+  /// No description provided for @engineeringScalingTitle.
+  ///
+  /// In cs, this message translates to:
+  /// **'Inženýrské škálování 1000 → 1'**
+  String get engineeringScalingTitle;
+
+  /// No description provided for @engineeringScalingOn.
+  ///
+  /// In cs, this message translates to:
+  /// **'Zapnuto (1000 mV = 1 V)'**
+  String get engineeringScalingOn;
+
+  /// No description provided for @engineeringScalingOff.
+  ///
+  /// In cs, this message translates to:
+  /// **'Vypnuto'**
+  String get engineeringScalingOff;
 }
 
 class _AppLocalizationsDelegate

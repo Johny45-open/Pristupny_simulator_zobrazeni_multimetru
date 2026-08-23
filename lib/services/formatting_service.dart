@@ -2,9 +2,9 @@ import 'dart:math' as math;
 import '../models.dart';
 
 class FormattedResult {
-  final String segmentText; // co poslat do CustomSegmentDisplay, např. "12.34" nebo "OL" nebo "-OL"
-  final String unitText; // např. "V", "mV", "kΩ"
-  final String prefix; // prefix pro TTS
+  final String segmentText;
+  final String unitText;
+  final String prefix;
   final bool isOverload;
   final bool isNegativeOverload;
   final double scaledValue;
@@ -28,12 +28,11 @@ class FormattingService {
     required MeasurementQuantity quantity,
     required bool autoRange,
     RangeOption? manualRange,
+    bool engineeringScaling = true,
   }) {
     final max = displayType.maxCount.toDouble();
 
-    // Dioda / kontinuita speciálně
     if (quantity == MeasurementQuantity.diode) {
-      // typicky 0-3V, OL mimo
       if (rawValue < -0.1 || rawValue > 3.5) {
         return FormattedResult(
           segmentText: rawValue < 0 ? '-OL' : 'OL',
@@ -45,13 +44,10 @@ class FormattingService {
           usedRange: manualRange,
         );
       }
-      // dioda: zobraz přímo 3 desetinná místa pokud vejde
       return _formatFixed(rawValue, displayType, 'V', '', manualRange, max);
     }
     if (quantity == MeasurementQuantity.continuity) {
-      // pokud OL -> velký odpor, jinak zobraz odpor
       if (rawValue.abs() > max && !autoRange && manualRange != null) {
-        // manuál: OL
         return FormattedResult(
           segmentText: rawValue < 0 ? '-OL' : 'OL',
           unitText: manualRange.label,
@@ -62,20 +58,32 @@ class FormattingService {
           usedRange: manualRange,
         );
       }
-      // jinak standardní odpor
     }
 
-    // AUTO režim: hledáme vhodný prefix/rozsah aby scaledValue <= max a zároveň co největší
     if (autoRange) {
       final ranges = QuantityRanges.forQuantity(quantity);
-      // Seřadit podle factor vzestupně
-      // Chceme najít nejmenší factor kde abs(rawValue/factor) <= max a zároveň abs >=1 nebo co nejblíž
-      // Pro hodnoty blízké nule zvol nejmenší rozsah
       if (rawValue == 0) {
         final r = ranges.first;
         return _formatWithRange(rawValue, r, displayType, max);
       }
-      // Zkus všechny ranges, vyber ten kde scaled <= max a scaled >= 1 pokud možno
+      if (engineeringScaling) {
+        final chosen = _chooseEngineeringRange(rawValue, ranges);
+        final scaled = rawValue / chosen.factor;
+        if (scaled.abs() > max + 1e-9) {
+          final largest = ranges.reduce((a, b) => a.factor > b.factor ? a : b);
+          final s = rawValue / largest.factor;
+          return FormattedResult(
+            segmentText: rawValue < 0 ? '-OL' : 'OL',
+            unitText: largest.label,
+            prefix: largest.prefix,
+            isOverload: true,
+            isNegativeOverload: rawValue < 0,
+            scaledValue: s,
+            usedRange: largest,
+          );
+        }
+        return _formatWithRange(rawValue, chosen, displayType, max);
+      }
       RangeOption? best;
       double? bestScaled;
       for (final r in ranges) {
@@ -85,8 +93,6 @@ class FormattingService {
             best = r;
             bestScaled = scaled;
           } else {
-            // preferujeme scaled s abs >=1 a co nejmenší počet dekadických míst navíc?
-            // vyber ten kde abs(scaled) je největší ale stále <=max (tj. nejcitlivější)
             if (scaled.abs() > bestScaled!.abs()) {
               best = r;
               bestScaled = scaled;
@@ -97,7 +103,6 @@ class FormattingService {
       if (best != null) {
         return _formatWithRange(rawValue, best, displayType, max);
       } else {
-        // vše přetéká -> OL na největším rozsahu (největší factor)
         final largest = ranges.reduce((a, b) => a.factor > b.factor ? a : b);
         final scaled = rawValue / largest.factor;
         return FormattedResult(
@@ -111,7 +116,6 @@ class FormattingService {
         );
       }
     } else {
-      // Manuální rozsah
       final range = manualRange ?? QuantityRanges.forQuantity(quantity).firstWhere((r) => r.factor == 1.0, orElse: () => QuantityRanges.forQuantity(quantity).first);
       final scaled = rawValue / range.factor;
       if (scaled.abs() > max) {
@@ -129,46 +133,71 @@ class FormattingService {
     }
   }
 
+  static RangeOption _chooseEngineeringRange(double rawValue, List<RangeOption> ranges) {
+    final absVal = rawValue.abs();
+    if (absVal == 0) return ranges.first;
+    // engineering: factor = 10^(3*floor(log10(absVal)/3))
+    final log10Val = math.log(absVal) / math.ln10;
+    final exp = (log10Val / 3).floor() * 3;
+    final desiredFactor = math.pow(10, exp).toDouble();
+    // najdi nejbližší existující factor
+    RangeOption? candidate;
+    // přesná shoda
+    for (final r in ranges) {
+      if ((r.factor - desiredFactor).abs() < 1e-12) {
+        candidate = r;
+        break;
+      }
+    }
+    if (candidate == null) {
+      // nejbližší nižší factor
+      final sorted = List<RangeOption>.from(ranges)..sort((a, b) => a.factor.compareTo(b.factor));
+      candidate = sorted.first;
+      for (final r in sorted) {
+        if (r.factor <= desiredFactor + 1e-12) candidate = r;
+        else break;
+      }
+    }
+    // korekce prahu 1000: pokud scaled >=1000, posuň na vyšší factor
+    double scaled = absVal / candidate!.factor;
+    if (scaled >= 1000 - 1e-9) {
+      final sorted = List<RangeOption>.from(ranges)..sort((a, b) => a.factor.compareTo(b.factor));
+      final idx = sorted.indexWhere((r) => r.factor == candidate!.factor);
+      if (idx >= 0 && idx + 1 < sorted.length) {
+        final next = sorted[idx + 1];
+        final nextScaled = absVal / next.factor;
+        if (nextScaled >= 1 - 1e-9 || absVal >= next.factor) {
+          candidate = next;
+        }
+      }
+    }
+    // pro hodnoty <1: zajistit že scaled <1000 a >=1 pokud možno, jinak nejmenší
+    // pro 0.5 V: desired exp -3? log10 0.5 = -0.3 floor/3 = -1*3=-3 factor 0.001 → scaled 500 <1000 OK
+    return candidate;
+  }
+
   static FormattedResult _formatWithRange(double rawValue, RangeOption range, MultimeterDisplayType type, double max) {
     final scaled = rawValue / range.factor;
     return _formatFixed(scaled, type, range.label, range.prefix, range, max);
   }
 
   static FormattedResult _formatFixed(double scaled, MultimeterDisplayType type, String unit, String prefix, RangeOption? range, double max) {
-    // Určí počet desetinných míst tak aby se vešel do max a zachoval co nejvíc míst
-    // Např. max 1999, scaled 12.345 -> "12.34" nebo "12.3" podle volného místa
     final absVal = scaled.abs();
-    final isNeg = scaled < 0;
-    final maxDigits = type.digitCount; // 4 resp 5 half zahrnuje "1" jako digit navíc ale počítáme jako 4
-    // Pro 1999/19999 half-digit: efektivně maxDigits včetně half, ale číslice navíc je jen 1
-    // Zjednodušení: pro half typy povolit jednu číslici navíc pokud je 1
-    final int effectiveDigits = maxDigits;
-    // Spočítat celočíselnou část
+    final maxDigits = type.digitCount;
     final intPart = absVal.truncate();
     final intPartDigits = intPart == 0 ? 1 : intPart.toString().length;
-    // Kolik míst zbývá pro desetinnou část (+ tečka)
-    // Pokud intPartDigits > effectiveDigits => měl být OL, ale to už je ošetřeno
-    int decimalPlaces = effectiveDigits - intPartDigits;
-    if (isNeg) decimalPlaces -= 1; // mínus zabírá místo? Na 7-seg je mínus samostatný segment slot, neubírá digit - necháme
-    // Half-digit korekce: pokud type hasHalf a intPart==1xxx a effectiveDigits==4/5, máme o 1 místo navíc?
-    // Pro 1999: max 1999 = 4 znaky ale první je jen 1, takže "1999" se vejde. Pro formátování bereme effectiveDigits.
+    int decimalPlaces = maxDigits - intPartDigits;
     decimalPlaces = decimalPlaces.clamp(0, 4);
     String text;
     if (decimalPlaces == 0) {
       text = scaled.round().toString();
-      // odstranění .0
       if (text.contains('.')) text = text.split('.')[0];
     } else {
-      // zaokrouhlit
       final factor = math.pow(10, decimalPlaces).toDouble();
       final rounded = (scaled * factor).round() / factor;
       text = rounded.toStringAsFixed(decimalPlaces);
-      // odstranit trailing zeros ale nechat aspoň jednu desetinnou pokud to je 0.??
-      // Pro multimetr chceme zachovat trailing zeros? raději ořež zbytečné nuly ale nechat 0.
-      // Např. 12.30 => "12.3" ušetří místo, ale "12.0" => "12"
       text = _trimTrailingZeros(text);
     }
-    // Pokud po zaokrouhlení přetekl (např. 1999.6 => 2000) -> OL
     final check = double.tryParse(text) ?? scaled;
     if (check.abs() > max + 1e-9) {
       return FormattedResult(

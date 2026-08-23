@@ -237,4 +237,13 @@ class AppLocalizationsCs extends AppLocalizations {
 
   @override
   String get beepPeriodLabel => 'Perioda pípání (s)';
+
+  @override
+  String get engineeringScalingTitle => 'Inženýrské škálování 1000 → 1';
+
+  @override
+  String get engineeringScalingOn => 'Zapnuto (1000 mV = 1 V)';
+
+  @override
+  String get engineeringScalingOff => 'Vypnuto';
 }

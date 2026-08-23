@@ -69,5 +69,8 @@
   "beepModeSingle": "Single on overload",
   "beepModePeriodic": "Periodic on overload",
   "beepPeriod": "Repeat period {seconds} s",
-  "beepPeriodLabel": "Beep period (s)"
+  "beepPeriodLabel": "Beep period (s)",
+  "engineeringScalingTitle": "Engineering scaling 1000 → 1",
+  "engineeringScalingOn": "On (1000 mV = 1 V)",
+  "engineeringScalingOff": "Off"
 }

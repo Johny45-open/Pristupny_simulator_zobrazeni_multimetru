@@ -40,6 +40,7 @@ class _MultimeterScreenState extends State<MultimeterScreen> with WidgetsBinding
   bool _beepEnabled = true;
   BeepMode _beepMode = BeepMode.periodic;
   double _beepPeriodSec = 2.0;
+  bool _engineeringScaling = true;
   ScreenReaderMode _screenReaderMode = ScreenReaderMode.auto;
   bool _accessibleNavigation = false;
   String? _lastTtsLocale;
@@ -93,6 +94,7 @@ class _MultimeterScreenState extends State<MultimeterScreen> with WidgetsBinding
         _beepEnabled = p.getBool('beepEnabled') ?? true;
         _beepMode = BeepMode.values[p.getInt('beepMode') ?? 1];
         _beepPeriodSec = p.getDouble('beepPeriodSec') ?? 2.0;
+        _engineeringScaling = p.getBool('engineeringScaling') ?? true;
         _screenReaderMode = ScreenReaderMode.values[p.getInt('screenReaderMode') ?? 0];
       });
       _beep.configure(enabled: _beepEnabled, mode: _beepMode, period: Duration(milliseconds: (_beepPeriodSec * 1000).round()));
@@ -110,6 +112,7 @@ class _MultimeterScreenState extends State<MultimeterScreen> with WidgetsBinding
       await p.setBool('beepEnabled', _beepEnabled);
       await p.setInt('beepMode', _beepMode.index);
       await p.setDouble('beepPeriodSec', _beepPeriodSec);
+      await p.setBool('engineeringScaling', _engineeringScaling);
       await p.setInt('screenReaderMode', _screenReaderMode.index);
     } catch (_) {}
   }
@@ -188,6 +191,7 @@ class _MultimeterScreenState extends State<MultimeterScreen> with WidgetsBinding
       quantity: _quantity,
       autoRange: _autoRange,
       manualRange: _manualRange,
+      engineeringScaling: _engineeringScaling,
     );
   }
 
@@ -509,16 +513,18 @@ class _MultimeterScreenState extends State<MultimeterScreen> with WidgetsBinding
         beepEnabled: _beepEnabled,
         beepMode: _beepMode,
         beepPeriodSec: _beepPeriodSec,
+        engineeringScaling: _engineeringScaling,
         screenReaderMode: _screenReaderMode,
         onDisplayType: (v) { setState(()=>_displayType=v); _savePrefs(); Navigator.pop(ctx); _mainFocus.requestFocus(); speak(l10n.displayTypeChanged(v.labelCs), force:true); },
         onQuantity: (v){ _setQuantity(v); Navigator.pop(ctx); },
-        onAuto: (v){ setState(()=>_autoRange=v); _savePrefs(); Navigator.pop(ctx); },
+        onAuto: (v){ setState(()=>_autoRange=v); _savePrefs(); _handleOverloadBeep(); Navigator.pop(ctx); },
         onRange: (v){ setState((){ _manualRange=v; _autoRange=false; }); _savePrefs(); Navigator.pop(ctx); speak(l10n.rangeChanged(v.label), force:true); },
         onTheme: (v){ widget.onThemeModeChanged(v); Navigator.pop(ctx); },
         onTts: (v){ setState(()=>_ttsEnabled=v); _savePrefs(); Navigator.pop(ctx); },
         onBeepEnabled: (v){ setState(()=>_beepEnabled=v); _beep.configure(enabled: v, mode: _beepMode, period: Duration(milliseconds: (_beepPeriodSec*1000).round())); _savePrefs(); Navigator.pop(ctx); },
         onBeepMode: (v){ setState(()=>_beepMode=v); _beep.configure(enabled: _beepEnabled, mode: v, period: Duration(milliseconds: (_beepPeriodSec*1000).round())); _savePrefs(); if(v==BeepMode.periodic && _formatted.isOverload) _beep.startPeriodic(isStillOverload: ()=>_formatted.isOverload); else _beep.stopPeriodic(); Navigator.pop(ctx); },
         onBeepPeriod: (v){ setState(()=>_beepPeriodSec=v); _beep.configure(enabled: _beepEnabled, mode: _beepMode, period: Duration(milliseconds: (v*1000).round())); _savePrefs(); Navigator.pop(ctx); },
+        onEngineeringScaling: (v){ setState(()=>_engineeringScaling=v); _savePrefs(); _handleOverloadBeep(); Navigator.pop(ctx); },
         onScreenReader: (v){ setState(()=>_screenReaderMode=v); _savePrefs(); Navigator.pop(ctx); },
       ),
     );
@@ -700,6 +706,7 @@ class _SettingsDialog extends StatelessWidget {
   final bool beepEnabled;
   final BeepMode beepMode;
   final double beepPeriodSec;
+  final bool engineeringScaling;
   final ScreenReaderMode screenReaderMode;
   final ValueChanged<MultimeterDisplayType> onDisplayType;
   final ValueChanged<MeasurementQuantity> onQuantity;
@@ -710,6 +717,7 @@ class _SettingsDialog extends StatelessWidget {
   final ValueChanged<bool> onBeepEnabled;
   final ValueChanged<BeepMode> onBeepMode;
   final ValueChanged<double> onBeepPeriod;
+  final ValueChanged<bool> onEngineeringScaling;
   final ValueChanged<ScreenReaderMode> onScreenReader;
 
   const _SettingsDialog({
@@ -722,6 +730,7 @@ class _SettingsDialog extends StatelessWidget {
     required this.beepEnabled,
     required this.beepMode,
     required this.beepPeriodSec,
+    required this.engineeringScaling,
     required this.screenReaderMode,
     required this.onDisplayType,
     required this.onQuantity,
@@ -732,6 +741,7 @@ class _SettingsDialog extends StatelessWidget {
     required this.onBeepEnabled,
     required this.onBeepMode,
     required this.onBeepPeriod,
+    required this.onEngineeringScaling,
     required this.onScreenReader,
   });
 
@@ -761,6 +771,8 @@ class _SettingsDialog extends StatelessWidget {
             }),
             const Divider(),
             SwitchListTile(title: Text(l10n.rangeAuto), value: autoRange, onChanged: onAuto),
+            if (autoRange)
+              SwitchListTile(title: Text(engineeringScaling ? l10n.engineeringScalingOn : l10n.engineeringScalingOff), subtitle: Text(l10n.engineeringScalingTitle), value: engineeringScaling, onChanged: onEngineeringScaling),
             if(!autoRange)
               DropdownButton<RangeOption>(
                 isExpanded: true,
