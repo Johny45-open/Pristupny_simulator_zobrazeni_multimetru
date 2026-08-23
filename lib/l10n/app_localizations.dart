@@ -475,6 +475,48 @@ abstract class AppLocalizations {
   /// In cs, this message translates to:
   /// **'Smazáno'**
   String get deleted;
+
+  /// No description provided for @beepTitle.
+  ///
+  /// In cs, this message translates to:
+  /// **'Pípání'**
+  String get beepTitle;
+
+  /// No description provided for @beepEnabled.
+  ///
+  /// In cs, this message translates to:
+  /// **'Pípání zapnuto'**
+  String get beepEnabled;
+
+  /// No description provided for @beepDisabled.
+  ///
+  /// In cs, this message translates to:
+  /// **'Pípání vypnuto'**
+  String get beepDisabled;
+
+  /// No description provided for @beepModeSingle.
+  ///
+  /// In cs, this message translates to:
+  /// **'Jednorázově při přetečení'**
+  String get beepModeSingle;
+
+  /// No description provided for @beepModePeriodic.
+  ///
+  /// In cs, this message translates to:
+  /// **'Opakovaně při přetečení'**
+  String get beepModePeriodic;
+
+  /// No description provided for @beepPeriod.
+  ///
+  /// In cs, this message translates to:
+  /// **'Perioda opakování {seconds} s'**
+  String beepPeriod(Object seconds);
+
+  /// No description provided for @beepPeriodLabel.
+  ///
+  /// In cs, this message translates to:
+  /// **'Perioda pípání (s)'**
+  String get beepPeriodLabel;
 }
 
 class _AppLocalizationsDelegate

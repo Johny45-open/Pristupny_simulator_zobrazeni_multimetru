@@ -62,5 +62,12 @@
   "overloadShort": "OL",
   "minusOverloadShort": "-OL",
   "cleared": "Vymazáno",
-  "deleted": "Smazáno"
+  "deleted": "Smazáno",
+  "beepTitle": "Pípání",
+  "beepEnabled": "Pípání zapnuto",
+  "beepDisabled": "Pípání vypnuto",
+  "beepModeSingle": "Jednorázově při přetečení",
+  "beepModePeriodic": "Opakovaně při přetečení",
+  "beepPeriod": "Perioda opakování {seconds} s",
+  "beepPeriodLabel": "Perioda pípání (s)"
 }

@@ -214,4 +214,27 @@ class AppLocalizationsCs extends AppLocalizations {
 
   @override
   String get deleted => 'Smazáno';
+
+  @override
+  String get beepTitle => 'Pípání';
+
+  @override
+  String get beepEnabled => 'Pípání zapnuto';
+
+  @override
+  String get beepDisabled => 'Pípání vypnuto';
+
+  @override
+  String get beepModeSingle => 'Jednorázově při přetečení';
+
+  @override
+  String get beepModePeriodic => 'Opakovaně při přetečení';
+
+  @override
+  String beepPeriod(Object seconds) {
+    return 'Perioda opakování $seconds s';
+  }
+
+  @override
+  String get beepPeriodLabel => 'Perioda pípání (s)';
 }

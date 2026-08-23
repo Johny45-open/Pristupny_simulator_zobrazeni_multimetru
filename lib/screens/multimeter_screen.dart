@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models.dart';
+import '../services/beep_service.dart';
 import '../services/formatting_service.dart';
 import '../widgets/seven_segment_display.dart';
 import '../l10n/app_localizations.dart';
@@ -20,8 +21,10 @@ class MultimeterScreen extends StatefulWidget {
 class _MultimeterScreenState extends State<MultimeterScreen> with WidgetsBindingObserver {
   final FlutterTts _tts = FlutterTts();
   final FocusNode _mainFocus = FocusNode();
+  final FocusNode _inputFocus = FocusNode();
   final TextEditingController _inputCtrl = TextEditingController(text: '0');
   final ScrollController _scrollCtrl = ScrollController();
+  final BeepService _beep = BeepService();
 
   static const MethodChannel _accChannel = MethodChannel('com.example.mluvici_kalkulacka/accessibility');
 
@@ -34,10 +37,14 @@ class _MultimeterScreenState extends State<MultimeterScreen> with WidgetsBinding
   double _speechRate = 0.5;
   double _speechVolume = 1.0;
   bool _ttsEnabled = true;
+  bool _beepEnabled = true;
+  BeepMode _beepMode = BeepMode.periodic;
+  double _beepPeriodSec = 2.0;
   ScreenReaderMode _screenReaderMode = ScreenReaderMode.auto;
   bool _accessibleNavigation = false;
   String? _lastTtsLocale;
   Timer? _debounceSpeak;
+  bool _prevOverload = false;
 
   @override
   void initState() {
@@ -53,9 +60,11 @@ class _MultimeterScreenState extends State<MultimeterScreen> with WidgetsBinding
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _mainFocus.dispose();
+    _inputFocus.dispose();
     _inputCtrl.dispose();
     _scrollCtrl.dispose();
     _debounceSpeak?.cancel();
+    _beep.dispose();
     _tts.stop();
     super.dispose();
   }
@@ -81,8 +90,12 @@ class _MultimeterScreenState extends State<MultimeterScreen> with WidgetsBinding
           _manualRange = QuantityRanges.forQuantity(_quantity).firstWhere((r) => r.factor == 1.0, orElse: () => QuantityRanges.forQuantity(_quantity).first);
         }
         _ttsEnabled = p.getBool('ttsEnabled') ?? true;
+        _beepEnabled = p.getBool('beepEnabled') ?? true;
+        _beepMode = BeepMode.values[p.getInt('beepMode') ?? 1];
+        _beepPeriodSec = p.getDouble('beepPeriodSec') ?? 2.0;
         _screenReaderMode = ScreenReaderMode.values[p.getInt('screenReaderMode') ?? 0];
       });
+      _beep.configure(enabled: _beepEnabled, mode: _beepMode, period: Duration(milliseconds: (_beepPeriodSec * 1000).round()));
     } catch (_) {}
   }
 
@@ -94,8 +107,31 @@ class _MultimeterScreenState extends State<MultimeterScreen> with WidgetsBinding
       await p.setBool('autoRange', _autoRange);
       if (_manualRange != null) await p.setString('manualRangeLabel', _manualRange!.label);
       await p.setBool('ttsEnabled', _ttsEnabled);
+      await p.setBool('beepEnabled', _beepEnabled);
+      await p.setInt('beepMode', _beepMode.index);
+      await p.setDouble('beepPeriodSec', _beepPeriodSec);
       await p.setInt('screenReaderMode', _screenReaderMode.index);
     } catch (_) {}
+  }
+
+  void _handleOverloadBeep() {
+    final f = _formatted;
+    final now = f.isOverload;
+    if (now && !_prevOverload) {
+      // přechod do OL/-OL - pípnout okamžitě (stejný tón pro obě dle bodu 3)
+      _beep.playOverloadSingle();
+      if (_beepMode == BeepMode.periodic) {
+        _beep.startPeriodic(isStillOverload: () => _formatted.isOverload);
+      }
+    } else if (!now && _prevOverload) {
+      _beep.stopPeriodic();
+    }
+    // pokud se změnila perioda za běhu, restartovat timer
+    if (now && _beepMode == BeepMode.periodic && _beep.period.inMilliseconds != (_beepPeriodSec * 1000).round()) {
+      _beep.configure(enabled: _beepEnabled, mode: _beepMode, period: Duration(milliseconds: (_beepPeriodSec * 1000).round()));
+      _beep.startPeriodic(isStillOverload: () => _formatted.isOverload);
+    }
+    _prevOverload = now;
   }
 
   bool get _isScreenReaderActive {
@@ -171,6 +207,7 @@ class _MultimeterScreenState extends State<MultimeterScreen> with WidgetsBinding
       _inputText = s;
       _parseInput(s);
     });
+    _handleOverloadBeep();
     _debounceSpeak?.cancel();
     _debounceSpeak = Timer(const Duration(milliseconds: 400), () {
       final f = _formatted;
@@ -181,6 +218,7 @@ class _MultimeterScreenState extends State<MultimeterScreen> with WidgetsBinding
   }
 
   void _setQuantity(MeasurementQuantity q) {
+    final changed = q != _quantity;
     setState(() {
       _quantity = q;
       final ranges = QuantityRanges.forQuantity(q);
@@ -191,6 +229,8 @@ class _MultimeterScreenState extends State<MultimeterScreen> with WidgetsBinding
       }
     });
     _savePrefs();
+    if (changed) _beep.playChange();
+    _handleOverloadBeep();
     final l10n = AppLocalizations.of(context)!;
     String name;
     switch (q) {
@@ -226,6 +266,8 @@ class _MultimeterScreenState extends State<MultimeterScreen> with WidgetsBinding
   void _setDisplayType(MultimeterDisplayType t) {
     setState(() => _displayType = t);
     _savePrefs();
+    _beep.playChange();
+    _handleOverloadBeep();
     final l10n = AppLocalizations.of(context)!;
     speak(l10n.displayTypeChanged(t.labelCs), force: true);
     _mainFocus.requestFocus();
@@ -234,6 +276,8 @@ class _MultimeterScreenState extends State<MultimeterScreen> with WidgetsBinding
   void _toggleAuto() {
     setState(() => _autoRange = !_autoRange);
     _savePrefs();
+    _beep.playChange();
+    _handleOverloadBeep();
     final l10n = AppLocalizations.of(context)!;
     if (_autoRange) {
       speak(l10n.autoEnabled, force: true);
@@ -255,6 +299,8 @@ class _MultimeterScreenState extends State<MultimeterScreen> with WidgetsBinding
       if (_autoRange) _autoRange = false;
     });
     _savePrefs();
+    _beep.playChange();
+    _handleOverloadBeep();
     final l10n = AppLocalizations.of(context)!;
     speak(l10n.rangeChanged(ranges[idx].label), force: true);
   }
@@ -280,8 +326,10 @@ class _MultimeterScreenState extends State<MultimeterScreen> with WidgetsBinding
       _inputCtrl.text = _inputText;
       _inputCtrl.selection = TextSelection.collapsed(offset: _inputCtrl.text.length);
     });
-    if (f.isOverload) {
-      speak(f.isNegativeOverload ? 'Mínus OL' : 'OL', force: true);
+    _handleOverloadBeep();
+    final nf = _formatted;
+    if (nf.isOverload) {
+      speak(nf.isNegativeOverload ? 'Mínus OL' : 'OL', force: true);
     }
   }
 
@@ -308,6 +356,7 @@ class _MultimeterScreenState extends State<MultimeterScreen> with WidgetsBinding
       _inputCtrl.text = '0';
       _rawValue = 0;
     });
+    _handleOverloadBeep();
     speak(AppLocalizations.of(context)!.cleared, force: true);
   }
 
@@ -323,6 +372,14 @@ class _MultimeterScreenState extends State<MultimeterScreen> with WidgetsBinding
       } else {
         return;
       }
+    }
+
+    // Oprava duplicity 1->11: pokud má fokus TextField, nechat jeho nativní onChanged
+    // a nezpracovávat číslice/Backspace znovu přes _mainFocus
+    final textFieldFocused = _inputFocus.hasFocus;
+    if (textFieldFocused) {
+      if (char != null && RegExp(r'^[0-9.\-]$').hasMatch(char == ',' ? '.' : char)) return;
+      if (e.logicalKey == LogicalKeyboardKey.backspace) return;
     }
 
     if (e.logicalKey == LogicalKeyboardKey.escape || e.logicalKey == LogicalKeyboardKey.delete) {
@@ -419,6 +476,7 @@ class _MultimeterScreenState extends State<MultimeterScreen> with WidgetsBinding
           _inputCtrl.selection = TextSelection.collapsed(offset: next.length);
           _parseInput(next);
         });
+        _handleOverloadBeep();
         return;
       }
     }
@@ -448,6 +506,9 @@ class _MultimeterScreenState extends State<MultimeterScreen> with WidgetsBinding
         manualRange: _manualRange,
         themeMode: widget.themeMode,
         ttsEnabled: _ttsEnabled,
+        beepEnabled: _beepEnabled,
+        beepMode: _beepMode,
+        beepPeriodSec: _beepPeriodSec,
         screenReaderMode: _screenReaderMode,
         onDisplayType: (v) { setState(()=>_displayType=v); _savePrefs(); Navigator.pop(ctx); _mainFocus.requestFocus(); speak(l10n.displayTypeChanged(v.labelCs), force:true); },
         onQuantity: (v){ _setQuantity(v); Navigator.pop(ctx); },
@@ -455,6 +516,9 @@ class _MultimeterScreenState extends State<MultimeterScreen> with WidgetsBinding
         onRange: (v){ setState((){ _manualRange=v; _autoRange=false; }); _savePrefs(); Navigator.pop(ctx); speak(l10n.rangeChanged(v.label), force:true); },
         onTheme: (v){ widget.onThemeModeChanged(v); Navigator.pop(ctx); },
         onTts: (v){ setState(()=>_ttsEnabled=v); _savePrefs(); Navigator.pop(ctx); },
+        onBeepEnabled: (v){ setState(()=>_beepEnabled=v); _beep.configure(enabled: v, mode: _beepMode, period: Duration(milliseconds: (_beepPeriodSec*1000).round())); _savePrefs(); Navigator.pop(ctx); },
+        onBeepMode: (v){ setState(()=>_beepMode=v); _beep.configure(enabled: _beepEnabled, mode: v, period: Duration(milliseconds: (_beepPeriodSec*1000).round())); _savePrefs(); if(v==BeepMode.periodic && _formatted.isOverload) _beep.startPeriodic(isStillOverload: ()=>_formatted.isOverload); else _beep.stopPeriodic(); Navigator.pop(ctx); },
+        onBeepPeriod: (v){ setState(()=>_beepPeriodSec=v); _beep.configure(enabled: _beepEnabled, mode: _beepMode, period: Duration(milliseconds: (v*1000).round())); _savePrefs(); Navigator.pop(ctx); },
         onScreenReader: (v){ setState(()=>_screenReaderMode=v); _savePrefs(); Navigator.pop(ctx); },
       ),
     );
@@ -540,6 +604,7 @@ class _MultimeterScreenState extends State<MultimeterScreen> with WidgetsBinding
                 Semantics(
                   label: '${l10n.inputLabel}, ${l10n.inputHint}',
                   child: TextField(
+                    focusNode: _inputFocus,
                     controller: _inputCtrl,
                     keyboardType: const TextInputType.numberWithOptions(decimal: true, signed: true),
                     decoration: InputDecoration(
@@ -607,7 +672,7 @@ class _MultimeterScreenState extends State<MultimeterScreen> with WidgetsBinding
                         value: _manualRange,
                         hint: Text(l10n.rangeManual),
                         items: QuantityRanges.forQuantity(_quantity).map((r) => DropdownMenuItem(value: r, child: Text(r.label))).toList(),
-                        onChanged: (v){ if(v!=null) setState((){ _manualRange=v; _autoRange=false;}); },
+                        onChanged: (v){ if(v!=null) { setState((){ _manualRange=v; _autoRange=false;}); _savePrefs(); _beep.playChange(); _handleOverloadBeep(); } },
                       ),
                     ),
                     const SizedBox(width: 8),
@@ -632,6 +697,9 @@ class _SettingsDialog extends StatelessWidget {
   final RangeOption? manualRange;
   final ThemeMode themeMode;
   final bool ttsEnabled;
+  final bool beepEnabled;
+  final BeepMode beepMode;
+  final double beepPeriodSec;
   final ScreenReaderMode screenReaderMode;
   final ValueChanged<MultimeterDisplayType> onDisplayType;
   final ValueChanged<MeasurementQuantity> onQuantity;
@@ -639,6 +707,9 @@ class _SettingsDialog extends StatelessWidget {
   final ValueChanged<RangeOption> onRange;
   final ValueChanged<ThemeMode> onTheme;
   final ValueChanged<bool> onTts;
+  final ValueChanged<bool> onBeepEnabled;
+  final ValueChanged<BeepMode> onBeepMode;
+  final ValueChanged<double> onBeepPeriod;
   final ValueChanged<ScreenReaderMode> onScreenReader;
 
   const _SettingsDialog({
@@ -648,6 +719,9 @@ class _SettingsDialog extends StatelessWidget {
     required this.manualRange,
     required this.themeMode,
     required this.ttsEnabled,
+    required this.beepEnabled,
+    required this.beepMode,
+    required this.beepPeriodSec,
     required this.screenReaderMode,
     required this.onDisplayType,
     required this.onQuantity,
@@ -655,6 +729,9 @@ class _SettingsDialog extends StatelessWidget {
     required this.onRange,
     required this.onTheme,
     required this.onTts,
+    required this.onBeepEnabled,
+    required this.onBeepMode,
+    required this.onBeepPeriod,
     required this.onScreenReader,
   });
 
@@ -698,6 +775,23 @@ class _SettingsDialog extends StatelessWidget {
             RadioListTile<ThemeMode>(title: Text(l10n.themeDark), value: ThemeMode.dark, groupValue: themeMode, onChanged: (v){ if(v!=null) onTheme(v);}),
             const Divider(),
             SwitchListTile(title: Text(l10n.ttsEnabled), value: ttsEnabled, onChanged: onTts),
+            const Divider(),
+            Semantics(header:true, child: Text(l10n.beepTitle, style: const TextStyle(fontWeight: FontWeight.bold))),
+            SwitchListTile(title: Text(beepEnabled ? l10n.beepEnabled : l10n.beepDisabled), value: beepEnabled, onChanged: onBeepEnabled),
+            RadioListTile<BeepMode>(title: Text(l10n.beepModeSingle), value: BeepMode.single, groupValue: beepMode, onChanged: (v){ if(v!=null) onBeepMode(v);}),
+            RadioListTile<BeepMode>(title: Text(l10n.beepModePeriodic), value: BeepMode.periodic, groupValue: beepMode, onChanged: (v){ if(v!=null) onBeepMode(v);}),
+            if (beepMode == BeepMode.periodic)
+              ListTile(
+                title: Text(l10n.beepPeriodLabel),
+                subtitle: Slider(
+                  min: 1.0, max: 5.0, divisions: 8,
+                  value: beepPeriodSec.clamp(1.0, 5.0),
+                  label: l10n.beepPeriod(beepPeriodSec.toStringAsFixed(1)),
+                  onChanged: (v){ onBeepPeriod((v*2).round()/2); },
+                ),
+                trailing: Text('${beepPeriodSec.toStringAsFixed(1)} s'),
+              ),
+            const Divider(),
             Semantics(header:true, child: Text('Režim čtečky', style: const TextStyle(fontWeight: FontWeight.bold))),
             RadioListTile<ScreenReaderMode>(title: Text(l10n.screenReaderAuto), value: ScreenReaderMode.auto, groupValue: screenReaderMode, onChanged: (v){ if(v!=null) onScreenReader(v);}),
             RadioListTile<ScreenReaderMode>(title: Text(l10n.screenReaderOn), value: ScreenReaderMode.on, groupValue: screenReaderMode, onChanged: (v){ if(v!=null) onScreenReader(v);}),

@@ -62,5 +62,12 @@
   "overloadShort": "OL",
   "minusOverloadShort": "-OL",
   "cleared": "Cleared",
-  "deleted": "Deleted"
+  "deleted": "Deleted",
+  "beepTitle": "Beep",
+  "beepEnabled": "Beep enabled",
+  "beepDisabled": "Beep disabled",
+  "beepModeSingle": "Single on overload",
+  "beepModePeriodic": "Periodic on overload",
+  "beepPeriod": "Repeat period {seconds} s",
+  "beepPeriodLabel": "Beep period (s)"
 }

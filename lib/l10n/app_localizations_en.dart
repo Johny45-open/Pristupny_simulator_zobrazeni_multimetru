@@ -214,4 +214,27 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get deleted => 'Deleted';
+
+  @override
+  String get beepTitle => 'Beep';
+
+  @override
+  String get beepEnabled => 'Beep enabled';
+
+  @override
+  String get beepDisabled => 'Beep disabled';
+
+  @override
+  String get beepModeSingle => 'Single on overload';
+
+  @override
+  String get beepModePeriodic => 'Periodic on overload';
+
+  @override
+  String beepPeriod(Object seconds) {
+    return 'Repeat period $seconds s';
+  }
+
+  @override
+  String get beepPeriodLabel => 'Beep period (s)';
 }
