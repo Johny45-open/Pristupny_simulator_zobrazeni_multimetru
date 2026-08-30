@@ -6,7 +6,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../models.dart';
 import '../services/beep_service.dart';
 import '../services/formatting_service.dart';
+import '../services/realistic_display_service.dart';
 import '../widgets/seven_segment_display.dart';
+import '../widgets/bargraph.dart';
 import '../l10n/app_localizations.dart';
 
 class MultimeterScreen extends StatefulWidget {
@@ -20,13 +22,14 @@ class MultimeterScreen extends StatefulWidget {
 
 class _MultimeterScreenState extends State<MultimeterScreen> with WidgetsBindingObserver {
   final FlutterTts _tts = FlutterTts();
-  final FocusNode _mainFocus = FocusNode();
+  final FocusScopeNode _scopeNode = FocusScopeNode();
   final FocusNode _inputFocus = FocusNode();
   final TextEditingController _inputCtrl = TextEditingController(text: '0');
   final ScrollController _scrollCtrl = ScrollController();
   final BeepService _beep = BeepService();
 
   static const MethodChannel _accChannel = MethodChannel('com.example.mluvici_kalkulacka/accessibility');
+  static const MethodChannel _accChannel2 = MethodChannel('com.example.pristupny_simulator_zobrazeni_multimetru/accessibility');
 
   MultimeterDisplayType _displayType = MultimeterDisplayType.c1999;
   MeasurementQuantity _quantity = MeasurementQuantity.voltage;
@@ -47,6 +50,15 @@ class _MultimeterScreenState extends State<MultimeterScreen> with WidgetsBinding
   Timer? _debounceSpeak;
   bool _prevOverload = false;
 
+  // Realistické zobrazení
+  RealisticConfig _realistic = const RealisticConfig();
+  final RealisticDisplayController _realisticCtrl = RealisticDisplayController();
+  double _displayedRaw = 0;
+  DateTime _lastChangeTime = DateTime.now();
+  Timer? _readingTimer;
+  Timer? _blinkTimer;
+  bool _blinkOn = true;
+
   @override
   void initState() {
     super.initState();
@@ -54,17 +66,49 @@ class _MultimeterScreenState extends State<MultimeterScreen> with WidgetsBinding
     _refreshAccessibility();
     _initTts();
     _loadPrefs();
-    WidgetsBinding.instance.addPostFrameCallback((_) => _mainFocus.requestFocus());
+    _restartReadingTimer();
+    _blinkTimer = Timer.periodic(const Duration(milliseconds: 350), (_) {
+      if (!mounted) return;
+      if (_formatted.isOverload && _realistic.bargraphEnabled) {
+        setState(() => _blinkOn = !_blinkOn);
+      } else if (!_blinkOn) {
+        setState(() => _blinkOn = true);
+      }
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _scopeNode.requestFocus();
+    });
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // Synchronizovat s MediaQuery.accessibleNavigation (spolehlivější než jen platformDispatcher)
+    final mq = MediaQuery.maybeOf(context);
+    if (mq != null) {
+      final mqNav = mq.accessibleNavigation;
+      if (mqNav != _accessibleNavigation) {
+        // jen aktualizovat stav, pokud je režim auto
+        if (_screenReaderMode == ScreenReaderMode.auto) {
+          setState(() => _accessibleNavigation = mqNav);
+        } else if (mqNav) {
+          // i při manuálním režimu držet informaci pro případ přepnutí na auto
+          _accessibleNavigation = mqNav;
+        }
+      }
+    }
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _mainFocus.dispose();
+    _scopeNode.dispose();
     _inputFocus.dispose();
     _inputCtrl.dispose();
     _scrollCtrl.dispose();
     _debounceSpeak?.cancel();
+    _readingTimer?.cancel();
+    _blinkTimer?.cancel();
     _beep.dispose();
     _tts.stop();
     super.dispose();
@@ -96,8 +140,25 @@ class _MultimeterScreenState extends State<MultimeterScreen> with WidgetsBinding
         _beepPeriodSec = p.getDouble('beepPeriodSec') ?? 2.0;
         _engineeringScaling = p.getBool('engineeringScaling') ?? true;
         _screenReaderMode = ScreenReaderMode.values[p.getInt('screenReaderMode') ?? 0];
+        // realistic
+        final segsIdx = p.getInt('bargraphSegments') ?? 1;
+        final segs = BargraphSegments.values[segsIdx.clamp(0, BargraphSegments.values.length - 1)];
+        _realistic = RealisticConfig(
+          enabled: p.getBool('realisticEnabled') ?? true,
+          readingRateHz: p.getDouble('readingRateHz') ?? 3.0,
+          settlingMs: p.getInt('settlingMs') ?? 800,
+          jitterEnabled: p.getBool('jitterEnabled') ?? true,
+          jitterSpanCounts: p.getInt('jitterSpanCounts') ?? 2,
+          huntingEnabled: p.getBool('huntingEnabled') ?? true,
+          bargraphEnabled: p.getBool('bargraphEnabled') ?? true,
+          bargraphSegments: segs,
+          bargraphSonification: p.getBool('bargraphSonification') ?? true,
+        );
+        _displayedRaw = _rawValue;
+        _lastChangeTime = DateTime.now().subtract(Duration(milliseconds: _realistic.settlingMs + 100));
       });
       _beep.configure(enabled: _beepEnabled, mode: _beepMode, period: Duration(milliseconds: (_beepPeriodSec * 1000).round()));
+      _restartReadingTimer();
     } catch (_) {}
   }
 
@@ -114,7 +175,76 @@ class _MultimeterScreenState extends State<MultimeterScreen> with WidgetsBinding
       await p.setDouble('beepPeriodSec', _beepPeriodSec);
       await p.setBool('engineeringScaling', _engineeringScaling);
       await p.setInt('screenReaderMode', _screenReaderMode.index);
+      await p.setBool('realisticEnabled', _realistic.enabled);
+      await p.setDouble('readingRateHz', _realistic.readingRateHz);
+      await p.setInt('settlingMs', _realistic.settlingMs);
+      await p.setBool('jitterEnabled', _realistic.jitterEnabled);
+      await p.setInt('jitterSpanCounts', _realistic.jitterSpanCounts);
+      await p.setBool('huntingEnabled', _realistic.huntingEnabled);
+      await p.setBool('bargraphEnabled', _realistic.bargraphEnabled);
+      await p.setInt('bargraphSegments', _realistic.bargraphSegments.index);
+      await p.setBool('bargraphSonification', _realistic.bargraphSonification);
     } catch (_) {}
+  }
+
+  void _restartReadingTimer() {
+    _readingTimer?.cancel();
+    final periodMs = (1000 / _realistic.readingRateHz).round().clamp(100, 1000);
+    _readingTimer = Timer.periodic(Duration(milliseconds: periodMs), (_) => _onReadingTick());
+  }
+
+  void _onReadingTick() {
+    if (!_realistic.enabled) {
+      if (_displayedRaw != _rawValue) {
+        setState(() => _displayedRaw = _rawValue);
+        _handleOverloadBeep();
+      }
+      return;
+    }
+    final elapsed = DateTime.now().difference(_lastChangeTime).inMilliseconds;
+    final next = _realisticCtrl.computeDisplayedRaw(
+      targetRaw: _rawValue,
+      elapsedSinceChangeMs: elapsed,
+      config: _realistic,
+      displayType: _displayType,
+      quantity: _quantity,
+      autoRange: _autoRange,
+      manualRange: _manualRange,
+      engineeringScaling: _engineeringScaling,
+    );
+    if ((next - _displayedRaw).abs() > 1e-12 || elapsed < _realistic.settlingMs) {
+      setState(() => _displayedRaw = next);
+      _handleOverloadBeep();
+    } else if (_displayedRaw != _rawValue) {
+      setState(() => _displayedRaw = _rawValue);
+      _handleOverloadBeep();
+    }
+  }
+
+  void _markChanged() {
+    _lastChangeTime = DateTime.now();
+    // okamžitý první tik pro rychlou odezvu
+    _onReadingTick();
+  }
+
+  void _announceBargraph() {
+    final f = _formatted;
+    final fraction = RealisticDisplayController.bargraphFraction(f, _displayType);
+    final active = RealisticDisplayController.activeSegments(fraction, _realistic.bargraphSegments.count);
+    final pct = (fraction * 100).round();
+    final text = f.isOverload
+        ? 'Bargraf přetečení, $active z ${_realistic.bargraphSegments.count}'
+        : 'Bargraf $active z ${_realistic.bargraphSegments.count} dílků, $pct procent, ${f.segmentText} ${f.unitText}';
+    speak(text, force: true);
+    if (_realistic.bargraphSonification) _beep.playBargraphTone(fraction);
+  }
+
+  void _updateRealistic(RealisticConfig c) {
+    setState(() => _realistic = c);
+    _savePrefs();
+    _restartReadingTimer();
+    _markChanged();
+    _beep.playChange();
   }
 
   void _handleOverloadBeep() {
@@ -149,13 +279,23 @@ class _MultimeterScreenState extends State<MultimeterScreen> with WidgetsBinding
   }
 
   Future<void> _refreshAccessibility() async {
+    bool? result;
     try {
-      final r = await _accChannel.invokeMethod<bool>('isTalkBackEnabled');
-      if (r != null && mounted) setState(() => _accessibleNavigation = r);
-    } catch (_) {
-      if (mounted) {
-        setState(() => _accessibleNavigation = WidgetsBinding.instance.platformDispatcher.accessibilityFeatures.accessibleNavigation);
-      }
+      result = await _accChannel.invokeMethod<bool>('isTalkBackEnabled');
+    } catch (_) {}
+    if (result == null) {
+      try {
+        result = await _accChannel2.invokeMethod<bool>('isTalkBackEnabled');
+      } catch (_) {}
+    }
+    if (result != null && mounted) {
+      setState(() => _accessibleNavigation = result!);
+      return;
+    }
+    if (mounted) {
+      final mqNav = MediaQuery.maybeOf(context)?.accessibleNavigation;
+      final pdNav = WidgetsBinding.instance.platformDispatcher.accessibilityFeatures.accessibleNavigation;
+      setState(() => _accessibleNavigation = mqNav ?? pdNav);
     }
   }
 
@@ -185,8 +325,9 @@ class _MultimeterScreenState extends State<MultimeterScreen> with WidgetsBinding
   }
 
   FormattedResult get _formatted {
+    final raw = _realistic.enabled ? _displayedRaw : _rawValue;
     return FormattingService.format(
-      rawValue: _rawValue,
+      rawValue: raw,
       displayType: _displayType,
       quantity: _quantity,
       autoRange: _autoRange,
@@ -199,11 +340,19 @@ class _MultimeterScreenState extends State<MultimeterScreen> with WidgetsBinding
     // povolit čárku jako desetinnou
     final norm = s.replaceAll(',', '.').trim();
     if (norm.isEmpty || norm == '-' || norm == '.' || norm == '-.') {
-      _rawValue = 0;
+      if (_rawValue != 0) {
+        _rawValue = 0;
+        _markChanged();
+      }
       return;
     }
     final v = double.tryParse(norm);
-    if (v != null) _rawValue = v;
+    if (v != null && v != _rawValue) {
+      _rawValue = v;
+      _markChanged();
+    } else if (v != null) {
+      _rawValue = v;
+    }
   }
 
   void _onInputChanged(String s) {
@@ -232,6 +381,7 @@ class _MultimeterScreenState extends State<MultimeterScreen> with WidgetsBinding
         // keep if still valid
       }
     });
+    _markChanged();
     _savePrefs();
     if (changed) _beep.playChange();
     _handleOverloadBeep();
@@ -264,21 +414,23 @@ class _MultimeterScreenState extends State<MultimeterScreen> with WidgetsBinding
         break;
     }
     speak(l10n.quantityChanged(name), force: true);
-    _mainFocus.requestFocus();
+    _scopeNode.requestFocus();
   }
 
   void _setDisplayType(MultimeterDisplayType t) {
     setState(() => _displayType = t);
+    _markChanged();
     _savePrefs();
     _beep.playChange();
     _handleOverloadBeep();
     final l10n = AppLocalizations.of(context)!;
     speak(l10n.displayTypeChanged(t.labelCs), force: true);
-    _mainFocus.requestFocus();
+    _scopeNode.requestFocus();
   }
 
   void _toggleAuto() {
     setState(() => _autoRange = !_autoRange);
+    _markChanged();
     _savePrefs();
     _beep.playChange();
     _handleOverloadBeep();
@@ -302,6 +454,7 @@ class _MultimeterScreenState extends State<MultimeterScreen> with WidgetsBinding
       _manualRange = ranges[idx];
       if (_autoRange) _autoRange = false;
     });
+    _markChanged();
     _savePrefs();
     _beep.playChange();
     _handleOverloadBeep();
@@ -330,6 +483,7 @@ class _MultimeterScreenState extends State<MultimeterScreen> with WidgetsBinding
       _inputCtrl.text = _inputText;
       _inputCtrl.selection = TextSelection.collapsed(offset: _inputCtrl.text.length);
     });
+    _markChanged();
     _handleOverloadBeep();
     final nf = _formatted;
     if (nf.isOverload) {
@@ -359,39 +513,45 @@ class _MultimeterScreenState extends State<MultimeterScreen> with WidgetsBinding
       _inputText = '0';
       _inputCtrl.text = '0';
       _rawValue = 0;
+      _displayedRaw = 0;
     });
+    _markChanged();
     _handleOverloadBeep();
     speak(AppLocalizations.of(context)!.cleared, force: true);
   }
 
-  void _handleKey(KeyEvent e) {
-    if (e is! KeyDownEvent) return;
+  // Nové: vrací KeyEventResult, funguje i když má fokus potomek (bublá přes FocusScope).
+  // Neblokuje čtečku – všechny zkratky fungují i s TalkBackem; číslice prochází vždy.
+  KeyEventResult _handleKeyEvent(FocusNode node, KeyEvent e) {
+    if (e is! KeyDownEvent) return KeyEventResult.ignored;
     final isCtrl = HardwareKeyboard.instance.isControlPressed;
     final isShift = HardwareKeyboard.instance.isShiftPressed;
     final char = e.character;
-
-    if (_isScreenReaderActive && char != null && !isCtrl) {
-      if (RegExp(r'^[0-9.,\-]$').hasMatch(char)) {
-        // povolit čísla
-      } else {
-        return;
-      }
-    }
-
-    // Oprava duplicity 1->11: pokud má fokus TextField, nechat jeho nativní onChanged
-    // a nezpracovávat číslice/Backspace znovu přes _mainFocus
     final textFieldFocused = _inputFocus.hasFocus;
+
+    // Pokud má fokus TextField, necháme nativní zpracování číslic/tečky/mínus a Backspace
+    // (jinak by vznikla duplicita 1->11). Ostatní zkratky ale chceme zachytit i odtud.
     if (textFieldFocused) {
-      if (char != null && RegExp(r'^[0-9.\-]$').hasMatch(char == ',' ? '.' : char)) return;
-      if (e.logicalKey == LogicalKeyboardKey.backspace) return;
+      if (char != null && RegExp(r'^[0-9.,\-]$').hasMatch(char)) {
+        // číselné vstupy – nechat TextField
+        // ale jednopísmenné zkratky jako V/A/R by jinak vložily písmeno do pole – ty zachytíme níže
+        if (RegExp(r'^[0-9.,\-]$').hasMatch(char == ',' ? '.' : char)) {
+          // pokud je to číslice/tečka/mínus/čárka, nechat projít
+          // kontrola níže pro písmena se provede až po tomto návratu jen pro číslice
+          final isDigitLike = RegExp(r'^[0-9.\-]$').hasMatch(char == ',' ? '.' : char);
+          if (isDigitLike) return KeyEventResult.ignored;
+        }
+      }
+      if (e.logicalKey == LogicalKeyboardKey.backspace) return KeyEventResult.ignored;
+      // Tab necháme projít pro traversál, kromě Ctrl+Tab
+      if (e.logicalKey == LogicalKeyboardKey.tab && !isCtrl) return KeyEventResult.ignored;
     }
 
     if (e.logicalKey == LogicalKeyboardKey.escape || e.logicalKey == LogicalKeyboardKey.delete) {
       _clear();
-      return;
+      return KeyEventResult.handled;
     }
     if (e.logicalKey == LogicalKeyboardKey.backspace) {
-      // edituj input
       if (_inputText.isNotEmpty) {
         final next = _inputText.substring(0, _inputText.length - 1);
         setState(() {
@@ -400,33 +560,34 @@ class _MultimeterScreenState extends State<MultimeterScreen> with WidgetsBinding
           _inputCtrl.selection = TextSelection.collapsed(offset: _inputCtrl.text.length);
           _parseInput(_inputText);
         });
+        _handleOverloadBeep();
         speak(AppLocalizations.of(context)!.deleted);
       }
-      return;
+      return KeyEventResult.handled;
     }
     if (e.logicalKey == LogicalKeyboardKey.arrowUp) {
       _stepValue(1);
-      return;
+      return KeyEventResult.handled;
     }
     if (e.logicalKey == LogicalKeyboardKey.arrowDown) {
       _stepValue(-1);
-      return;
+      return KeyEventResult.handled;
     }
     if (e.logicalKey == LogicalKeyboardKey.pageUp) {
       _cycleRange(1);
-      return;
+      return KeyEventResult.handled;
     }
     if (e.logicalKey == LogicalKeyboardKey.pageDown) {
       _cycleRange(-1);
-      return;
+      return KeyEventResult.handled;
     }
     if (e.logicalKey == LogicalKeyboardKey.f1) {
       _showHelp();
-      return;
+      return KeyEventResult.handled;
     }
     if (isCtrl && e.logicalKey == LogicalKeyboardKey.comma) {
       _showSettings();
-      return;
+      return KeyEventResult.handled;
     }
     if (isCtrl && e.logicalKey == LogicalKeyboardKey.keyT) {
       final next = widget.themeMode == ThemeMode.light ? ThemeMode.dark : widget.themeMode == ThemeMode.dark ? ThemeMode.system : ThemeMode.light;
@@ -434,22 +595,22 @@ class _MultimeterScreenState extends State<MultimeterScreen> with WidgetsBinding
       final l10n = AppLocalizations.of(context)!;
       String name = next == ThemeMode.light ? l10n.themeLight : next == ThemeMode.dark ? l10n.themeDark : l10n.themeSystem;
       speak(l10n.themeChanged(name), force: true);
-      return;
+      return KeyEventResult.handled;
     }
-    if (isCtrl && e.logicalKey == LogicalKeyboardKey.digit1) { _setDisplayType(MultimeterDisplayType.c1999); return; }
-    if (isCtrl && e.logicalKey == LogicalKeyboardKey.digit2) { _setDisplayType(MultimeterDisplayType.c3999); return; }
-    if (isCtrl && e.logicalKey == LogicalKeyboardKey.digit3) { _setDisplayType(MultimeterDisplayType.c5999); return; }
-    if (isCtrl && e.logicalKey == LogicalKeyboardKey.digit4) { _setDisplayType(MultimeterDisplayType.c9999); return; }
-    if (isCtrl && e.logicalKey == LogicalKeyboardKey.digit5) { _setDisplayType(MultimeterDisplayType.c19999); return; }
-    if (!isCtrl && e.logicalKey == LogicalKeyboardKey.keyM) { _toggleAuto(); return; }
-    if (!isCtrl && e.logicalKey == LogicalKeyboardKey.keyV) { _setQuantity(MeasurementQuantity.voltage); return; }
-    if (!isCtrl && e.logicalKey == LogicalKeyboardKey.keyA) { _setQuantity(MeasurementQuantity.current); return; }
-    if (!isCtrl && e.logicalKey == LogicalKeyboardKey.keyR) { _setQuantity(MeasurementQuantity.resistance); return; }
-    if (!isCtrl && e.logicalKey == LogicalKeyboardKey.keyC) { _setQuantity(MeasurementQuantity.capacitance); return; }
-    if (!isCtrl && e.logicalKey == LogicalKeyboardKey.keyF) { _setQuantity(MeasurementQuantity.frequency); return; }
-    if (!isCtrl && e.logicalKey == LogicalKeyboardKey.keyT) { _setQuantity(MeasurementQuantity.temperature); return; }
-    if (!isCtrl && e.logicalKey == LogicalKeyboardKey.keyD) { _setQuantity(MeasurementQuantity.diode); return; }
-    if (!isCtrl && e.logicalKey == LogicalKeyboardKey.keyK) { _setQuantity(MeasurementQuantity.continuity); return; }
+    if (isCtrl && e.logicalKey == LogicalKeyboardKey.digit1) { _setDisplayType(MultimeterDisplayType.c1999); return KeyEventResult.handled; }
+    if (isCtrl && e.logicalKey == LogicalKeyboardKey.digit2) { _setDisplayType(MultimeterDisplayType.c3999); return KeyEventResult.handled; }
+    if (isCtrl && e.logicalKey == LogicalKeyboardKey.digit3) { _setDisplayType(MultimeterDisplayType.c5999); return KeyEventResult.handled; }
+    if (isCtrl && e.logicalKey == LogicalKeyboardKey.digit4) { _setDisplayType(MultimeterDisplayType.c9999); return KeyEventResult.handled; }
+    if (isCtrl && e.logicalKey == LogicalKeyboardKey.digit5) { _setDisplayType(MultimeterDisplayType.c19999); return KeyEventResult.handled; }
+    if (!isCtrl && e.logicalKey == LogicalKeyboardKey.keyM) { _toggleAuto(); return KeyEventResult.handled; }
+    if (!isCtrl && e.logicalKey == LogicalKeyboardKey.keyV) { _setQuantity(MeasurementQuantity.voltage); return KeyEventResult.handled; }
+    if (!isCtrl && e.logicalKey == LogicalKeyboardKey.keyA) { _setQuantity(MeasurementQuantity.current); return KeyEventResult.handled; }
+    if (!isCtrl && e.logicalKey == LogicalKeyboardKey.keyR) { _setQuantity(MeasurementQuantity.resistance); return KeyEventResult.handled; }
+    if (!isCtrl && e.logicalKey == LogicalKeyboardKey.keyC) { _setQuantity(MeasurementQuantity.capacitance); return KeyEventResult.handled; }
+    if (!isCtrl && e.logicalKey == LogicalKeyboardKey.keyF) { _setQuantity(MeasurementQuantity.frequency); return KeyEventResult.handled; }
+    if (!isCtrl && e.logicalKey == LogicalKeyboardKey.keyT) { _setQuantity(MeasurementQuantity.temperature); return KeyEventResult.handled; }
+    if (!isCtrl && e.logicalKey == LogicalKeyboardKey.keyD) { _setQuantity(MeasurementQuantity.diode); return KeyEventResult.handled; }
+    if (!isCtrl && e.logicalKey == LogicalKeyboardKey.keyK) { _setQuantity(MeasurementQuantity.continuity); return KeyEventResult.handled; }
     if (isCtrl && e.logicalKey == LogicalKeyboardKey.tab) {
       if (isShift) {
         final idx = MeasurementQuantity.values.indexOf(_quantity);
@@ -460,20 +621,20 @@ class _MultimeterScreenState extends State<MultimeterScreen> with WidgetsBinding
         final next = MeasurementQuantity.values[(idx + 1) % MeasurementQuantity.values.length];
         _setQuantity(next);
       }
-      return;
+      return KeyEventResult.handled;
     }
 
     if (char != null) {
       String c = char;
       if (c == ',') c = '.';
       if (RegExp(r'^[0-9.\-]$').hasMatch(c)) {
-        // append
+        // Nepřidávat duplicitně, když má fokus TextField – už vráceno výše
+        if (textFieldFocused) return KeyEventResult.ignored;
         String next;
         if (_inputText == '0' && c != '.' && c != '-') next = c == '-' ? '-' : c;
         else next = _inputText + c;
-        // validace: jen jedna tečka, mínus jen na začátku
-        if (RegExp(r'.*\..*\.').hasMatch(next)) return;
-        if (next.indexOf('-', 1) != -1) return;
+        if (RegExp(r'.*\..*\.').hasMatch(next)) return KeyEventResult.handled;
+        if (next.indexOf('-', 1) != -1) return KeyEventResult.handled;
         setState(() {
           _inputText = next;
           _inputCtrl.text = next;
@@ -481,9 +642,10 @@ class _MultimeterScreenState extends State<MultimeterScreen> with WidgetsBinding
           _parseInput(next);
         });
         _handleOverloadBeep();
-        return;
+        return KeyEventResult.handled;
       }
     }
+    return KeyEventResult.ignored;
   }
 
   void _showHelp() {
@@ -493,9 +655,11 @@ class _MultimeterScreenState extends State<MultimeterScreen> with WidgetsBinding
       builder: (c) => AlertDialog(
         title: Semantics(header: true, child: Text(l10n.helpTitle)),
         content: SingleChildScrollView(child: Text(l10n.helpText)),
-        actions: [TextButton(onPressed: () { Navigator.pop(c); _mainFocus.requestFocus(); }, child: Text(l10n.close))],
+        actions: [TextButton(onPressed: () { Navigator.pop(c); _scopeNode.requestFocus(); }, child: Text(l10n.close))],
       ),
-    );
+    ).then((_) {
+      if (mounted) _scopeNode.requestFocus();
+    });
     speak(l10n.helpTitle, force: true);
   }
 
@@ -515,17 +679,21 @@ class _MultimeterScreenState extends State<MultimeterScreen> with WidgetsBinding
         beepPeriodSec: _beepPeriodSec,
         engineeringScaling: _engineeringScaling,
         screenReaderMode: _screenReaderMode,
-        onDisplayType: (v) { setState(()=>_displayType=v); _savePrefs(); Navigator.pop(ctx); _mainFocus.requestFocus(); speak(l10n.displayTypeChanged(v.labelCs), force:true); },
-        onQuantity: (v){ _setQuantity(v); Navigator.pop(ctx); },
-        onAuto: (v){ setState(()=>_autoRange=v); _savePrefs(); _handleOverloadBeep(); Navigator.pop(ctx); },
-        onRange: (v){ setState((){ _manualRange=v; _autoRange=false; }); _savePrefs(); Navigator.pop(ctx); speak(l10n.rangeChanged(v.label), force:true); },
-        onTheme: (v){ widget.onThemeModeChanged(v); Navigator.pop(ctx); },
-        onTts: (v){ setState(()=>_ttsEnabled=v); _savePrefs(); Navigator.pop(ctx); },
-        onBeepEnabled: (v){ setState(()=>_beepEnabled=v); _beep.configure(enabled: v, mode: _beepMode, period: Duration(milliseconds: (_beepPeriodSec*1000).round())); _savePrefs(); Navigator.pop(ctx); },
-        onBeepMode: (v){ setState(()=>_beepMode=v); _beep.configure(enabled: _beepEnabled, mode: v, period: Duration(milliseconds: (_beepPeriodSec*1000).round())); _savePrefs(); if(v==BeepMode.periodic && _formatted.isOverload) _beep.startPeriodic(isStillOverload: ()=>_formatted.isOverload); else _beep.stopPeriodic(); Navigator.pop(ctx); },
-        onBeepPeriod: (v){ setState(()=>_beepPeriodSec=v); _beep.configure(enabled: _beepEnabled, mode: _beepMode, period: Duration(milliseconds: (v*1000).round())); _savePrefs(); Navigator.pop(ctx); },
-        onEngineeringScaling: (v){ setState(()=>_engineeringScaling=v); _savePrefs(); _handleOverloadBeep(); Navigator.pop(ctx); },
-        onScreenReader: (v){ setState(()=>_screenReaderMode=v); _savePrefs(); Navigator.pop(ctx); },
+        realistic: _realistic,
+        onDisplayType: (v) { setState(()=>_displayType=v); _markChanged(); _savePrefs(); Navigator.pop(ctx); _scopeNode.requestFocus(); speak(l10n.displayTypeChanged(v.labelCs), force:true); },
+        onQuantity: (v){ _setQuantity(v); Navigator.pop(ctx); _scopeNode.requestFocus(); },
+        onAuto: (v){ setState(()=>_autoRange=v); _markChanged(); _savePrefs(); _handleOverloadBeep(); Navigator.pop(ctx); _scopeNode.requestFocus(); },
+        onRange: (v){ setState((){ _manualRange=v; _autoRange=false; }); _markChanged(); _savePrefs(); Navigator.pop(ctx); _scopeNode.requestFocus(); speak(l10n.rangeChanged(v.label), force:true); },
+        onTheme: (v){ widget.onThemeModeChanged(v); Navigator.pop(ctx); _scopeNode.requestFocus(); },
+        onTts: (v){ setState(()=>_ttsEnabled=v); _savePrefs(); Navigator.pop(ctx); _scopeNode.requestFocus(); },
+        onBeepEnabled: (v){ setState(()=>_beepEnabled=v); _beep.configure(enabled: v, mode: _beepMode, period: Duration(milliseconds: (_beepPeriodSec*1000).round())); _savePrefs(); Navigator.pop(ctx); _scopeNode.requestFocus(); },
+        onBeepMode: (v){ setState(()=>_beepMode=v); _beep.configure(enabled: _beepEnabled, mode: v, period: Duration(milliseconds: (_beepPeriodSec*1000).round())); _savePrefs(); if(v==BeepMode.periodic && _formatted.isOverload) _beep.startPeriodic(isStillOverload: ()=>_formatted.isOverload); else _beep.stopPeriodic(); Navigator.pop(ctx); _scopeNode.requestFocus(); },
+        onBeepPeriod: (v){ setState(()=>_beepPeriodSec=v); _beep.configure(enabled: _beepEnabled, mode: _beepMode, period: Duration(milliseconds: (v*1000).round())); _savePrefs(); _beep.playChange(); speak('${v.toStringAsFixed(1)} s', force:true); },
+        onBeepPeriodDelta: (delta){ double nv = (_beepPeriodSec + delta).clamp(1.0, 5.0); nv = (nv*2).round()/2; setState(()=>_beepPeriodSec=nv); _beep.configure(enabled: _beepEnabled, mode: _beepMode, period: Duration(milliseconds: (nv*1000).round())); _savePrefs(); _beep.playChange(); },
+        onEngineeringScaling: (v){ setState(()=>_engineeringScaling=v); _markChanged(); _savePrefs(); _handleOverloadBeep(); Navigator.pop(ctx); _scopeNode.requestFocus(); },
+        onScreenReader: (v){ setState(()=>_screenReaderMode=v); _savePrefs(); Navigator.pop(ctx); _scopeNode.requestFocus(); },
+        onRealisticChanged: (c){ _updateRealistic(c); },
+        onReadingRateDelta: (delta){ double nv = (_realistic.readingRateHz + delta).clamp(1.0, 10.0); nv = (nv*2).round()/2; _updateRealistic(_realistic.copyWith(readingRateHz: nv)); speak('${nv.toStringAsFixed(1)} čtení za sekundu', force:true); },
       ),
     );
   }
@@ -538,11 +706,47 @@ class _MultimeterScreenState extends State<MultimeterScreen> with WidgetsBinding
         ? (f.isNegativeOverload ? l10n.minusOverloadShort : l10n.overloadShort) + ', ' + l10n.displayOverload
         : l10n.displayValueSemantics(f.unitText, f.segmentText);
 
-    return KeyboardListener(
-      focusNode: _mainFocus,
-      onKeyEvent: _handleKey,
-      child: FocusTraversalGroup(
-        child: Scaffold(
+    // CallbackShortcuts zajistí, že zkratky fungují i když má fokus TextField/Chip/Dropdown
+    final shortcuts = <SingleActivator, VoidCallback>{
+      const SingleActivator(LogicalKeyboardKey.escape): _clear,
+      const SingleActivator(LogicalKeyboardKey.delete): _clear,
+      const SingleActivator(LogicalKeyboardKey.arrowUp): () => _stepValue(1),
+      const SingleActivator(LogicalKeyboardKey.arrowDown): () => _stepValue(-1),
+      const SingleActivator(LogicalKeyboardKey.pageUp): () => _cycleRange(1),
+      const SingleActivator(LogicalKeyboardKey.pageDown): () => _cycleRange(-1),
+      const SingleActivator(LogicalKeyboardKey.f1): _showHelp,
+      const SingleActivator(LogicalKeyboardKey.comma, control: true): _showSettings,
+      const SingleActivator(LogicalKeyboardKey.keyT, control: true): () {
+        final next = widget.themeMode == ThemeMode.light ? ThemeMode.dark : widget.themeMode == ThemeMode.dark ? ThemeMode.system : ThemeMode.light;
+        widget.onThemeModeChanged(next);
+        final name = next == ThemeMode.light ? l10n.themeLight : next == ThemeMode.dark ? l10n.themeDark : l10n.themeSystem;
+        speak(l10n.themeChanged(name), force: true);
+      },
+      const SingleActivator(LogicalKeyboardKey.digit1, control: true): () => _setDisplayType(MultimeterDisplayType.c1999),
+      const SingleActivator(LogicalKeyboardKey.digit2, control: true): () => _setDisplayType(MultimeterDisplayType.c3999),
+      const SingleActivator(LogicalKeyboardKey.digit3, control: true): () => _setDisplayType(MultimeterDisplayType.c5999),
+      const SingleActivator(LogicalKeyboardKey.digit4, control: true): () => _setDisplayType(MultimeterDisplayType.c9999),
+      const SingleActivator(LogicalKeyboardKey.digit5, control: true): () => _setDisplayType(MultimeterDisplayType.c19999),
+      const SingleActivator(LogicalKeyboardKey.keyM): _toggleAuto,
+      const SingleActivator(LogicalKeyboardKey.keyV): () => _setQuantity(MeasurementQuantity.voltage),
+      const SingleActivator(LogicalKeyboardKey.keyA): () => _setQuantity(MeasurementQuantity.current),
+      const SingleActivator(LogicalKeyboardKey.keyR): () => _setQuantity(MeasurementQuantity.resistance),
+      const SingleActivator(LogicalKeyboardKey.keyC): () => _setQuantity(MeasurementQuantity.capacitance),
+      const SingleActivator(LogicalKeyboardKey.keyF): () => _setQuantity(MeasurementQuantity.frequency),
+      const SingleActivator(LogicalKeyboardKey.keyT): () => _setQuantity(MeasurementQuantity.temperature),
+      const SingleActivator(LogicalKeyboardKey.keyD): () => _setQuantity(MeasurementQuantity.diode),
+      const SingleActivator(LogicalKeyboardKey.keyK): () => _setQuantity(MeasurementQuantity.continuity),
+    };
+
+    return CallbackShortcuts(
+      bindings: shortcuts,
+      child: Focus(
+        focusNode: _scopeNode,
+        autofocus: true,
+        onKeyEvent: _handleKeyEvent,
+        child: FocusTraversalGroup(
+          policy: WidgetOrderTraversalPolicy(),
+          child: Scaffold(
           appBar: AppBar(
             title: Text(l10n.appTitle),
             actions: [
@@ -559,15 +763,19 @@ class _MultimeterScreenState extends State<MultimeterScreen> with WidgetsBinding
             ],
           ),
           body: SingleChildScrollView(
+            controller: _scrollCtrl,
             padding: const EdgeInsets.all(16),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                // Displej
+                // Displej – musí být čitelný pro čtečku jako jeden prvek s liveRegion
                 Semantics(
                   header: true,
                   liveRegion: true,
+                  container: true,
+                  readOnly: true,
                   label: '${l10n.displayLabel}, $displaySemantics',
+                  hint: l10n.displayValueSemantics(f.unitText, f.segmentText),
                   child: Container(
                     padding: const EdgeInsets.symmetric(vertical: 20, horizontal: 12),
                     decoration: BoxDecoration(
@@ -589,13 +797,35 @@ class _MultimeterScreenState extends State<MultimeterScreen> with WidgetsBinding
                             ),
                           ),
                         ),
+                        if (_realistic.bargraphEnabled) ...[
+                          const SizedBox(height: 12),
+                          BargraphWidget(
+                            fraction: RealisticDisplayController.bargraphFraction(f, _displayType),
+                            segmentCount: _realistic.bargraphSegments.count,
+                            enabledColor: Colors.redAccent,
+                            disabledColor: const Color(0x30FF5252),
+                            isOverload: f.isOverload,
+                            blinkOn: _blinkOn,
+                            onAnnounce: _announceBargraph,
+                            onSonify: _realistic.bargraphSonification
+                                ? (frac) {
+                                    _beep.playBargraphTone(frac);
+                                  }
+                                : null,
+                          ),
+                        ],
                         const SizedBox(height: 8),
-                        // jednotka + rozsah
+                        // jednotka + rozsah + čtení/s
                         Text(
-                          '${f.unitText}  •  ${_autoRange ? l10n.rangeAuto : f.usedRange?.label ?? ''}  •  ${_displayType.labelCs}',
+                          '${f.unitText}  •  ${_autoRange ? l10n.rangeAuto : f.usedRange?.label ?? ''}  •  ${_displayType.labelCs}  •  ${_realistic.readingRateHz.toStringAsFixed(1)} S/s',
                           textAlign: TextAlign.center,
                           style: TextStyle(color: Colors.redAccent.shade100, fontSize: 14, fontWeight: FontWeight.w600),
                         ),
+                        if (_realistic.enabled && DateTime.now().difference(_lastChangeTime).inMilliseconds < _realistic.settlingMs)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 4),
+                            child: Text('Měření…', style: TextStyle(color: Colors.amberAccent.shade100, fontSize: 11)),
+                          ),
                         if (f.isOverload)
                           Padding(
                             padding: const EdgeInsets.only(top: 6),
@@ -606,25 +836,22 @@ class _MultimeterScreenState extends State<MultimeterScreen> with WidgetsBinding
                   ),
                 ),
                 const SizedBox(height: 16),
-                // Vstup hodnoty
-                Semantics(
-                  label: '${l10n.inputLabel}, ${l10n.inputHint}',
-                  child: TextField(
-                    focusNode: _inputFocus,
-                    controller: _inputCtrl,
-                    keyboardType: const TextInputType.numberWithOptions(decimal: true, signed: true),
-                    decoration: InputDecoration(
-                      labelText: l10n.inputLabel,
-                      hintText: l10n.inputHint,
-                      border: const OutlineInputBorder(),
-                      suffixIcon: IconButton(icon: const Icon(Icons.clear), onPressed: _clear, tooltip: l10n.cleared),
-                    ),
-                    onChanged: _onInputChanged,
-                    onSubmitted: (_) => _mainFocus.requestFocus(),
+                // Vstup hodnoty – neduplikovat Semantics, využít InputDecoration + textField flag
+                TextField(
+                  focusNode: _inputFocus,
+                  controller: _inputCtrl,
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true, signed: true),
+                  decoration: InputDecoration(
+                    labelText: l10n.inputLabel,
+                    hintText: l10n.inputHint,
+                    border: const OutlineInputBorder(),
+                    suffixIcon: IconButton(icon: const Icon(Icons.clear), onPressed: _clear, tooltip: l10n.cleared),
                   ),
+                  onChanged: _onInputChanged,
+                  onSubmitted: (_) => _scopeNode.requestFocus(),
                 ),
                 const SizedBox(height: 12),
-                // Rychlé krokování
+                // Rychlé krokování – label pro čtečku, bez duplicitní oobalení
                 Row(
                   children: [
                     Expanded(child: Semantics(button:true, label: l10n.decreaseValue, child: ElevatedButton(onPressed: ()=>_stepValue(-1), child: const Icon(Icons.remove)))) ,
@@ -652,15 +879,11 @@ class _MultimeterScreenState extends State<MultimeterScreen> with WidgetsBinding
                       case MeasurementQuantity.diode: label = l10n.quantityDiode; break;
                       case MeasurementQuantity.continuity: label = l10n.quantityContinuity; break;
                     }
-                    return Semantics(
-                      button: true,
+                    return ChoiceChip(
+                      label: Text(label),
                       selected: selected,
-                      label: selected ? '$label, vybráno' : label,
-                      child: ChoiceChip(
-                        label: Text(label),
-                        selected: selected,
-                        onSelected: (_) => _setQuantity(q),
-                      ),
+                      tooltip: selected ? '$label, vybráno' : label,
+                      onSelected: (_) => _setQuantity(q),
                     );
                   }).toList(),
                 ),
@@ -670,15 +893,20 @@ class _MultimeterScreenState extends State<MultimeterScreen> with WidgetsBinding
                 const SizedBox(height: 8),
                 Row(
                   children: [
-                    Semantics(button:true, label: l10n.rangeAuto, child: ChoiceChip(label: Text(l10n.rangeAuto), selected: _autoRange, onSelected: (_)=>_toggleAuto())),
+                    ChoiceChip(label: Text(l10n.rangeAuto), selected: _autoRange, onSelected: (_)=>_toggleAuto()),
                     const SizedBox(width: 8),
                     Expanded(
-                      child: DropdownButton<RangeOption>(
-                        isExpanded: true,
-                        value: _manualRange,
-                        hint: Text(l10n.rangeManual),
-                        items: QuantityRanges.forQuantity(_quantity).map((r) => DropdownMenuItem(value: r, child: Text(r.label))).toList(),
-                        onChanged: (v){ if(v!=null) { setState((){ _manualRange=v; _autoRange=false;}); _savePrefs(); _beep.playChange(); _handleOverloadBeep(); } },
+                      child: Semantics(
+                        button: true,
+                        label: '${l10n.rangeLabel}, ${l10n.rangeManual}',
+                        hint: 'Poklepejte pro výběr rozsahu',
+                        child: DropdownButton<RangeOption>(
+                          isExpanded: true,
+                          value: _manualRange,
+                          hint: Text(l10n.rangeManual),
+                          items: QuantityRanges.forQuantity(_quantity).map((r) => DropdownMenuItem(value: r, child: Text(r.label))).toList(),
+                          onChanged: (v){ if(v!=null) { setState((){ _manualRange=v; _autoRange=false;}); _savePrefs(); _beep.playChange(); _handleOverloadBeep(); } },
+                        ),
                       ),
                     ),
                     const SizedBox(width: 8),
@@ -692,6 +920,7 @@ class _MultimeterScreenState extends State<MultimeterScreen> with WidgetsBinding
           ),
         ),
       ),
+    ),
     );
   }
 }
@@ -708,6 +937,7 @@ class _SettingsDialog extends StatelessWidget {
   final double beepPeriodSec;
   final bool engineeringScaling;
   final ScreenReaderMode screenReaderMode;
+  final RealisticConfig realistic;
   final ValueChanged<MultimeterDisplayType> onDisplayType;
   final ValueChanged<MeasurementQuantity> onQuantity;
   final ValueChanged<bool> onAuto;
@@ -717,8 +947,11 @@ class _SettingsDialog extends StatelessWidget {
   final ValueChanged<bool> onBeepEnabled;
   final ValueChanged<BeepMode> onBeepMode;
   final ValueChanged<double> onBeepPeriod;
+  final ValueChanged<double> onBeepPeriodDelta;
   final ValueChanged<bool> onEngineeringScaling;
   final ValueChanged<ScreenReaderMode> onScreenReader;
+  final ValueChanged<RealisticConfig> onRealisticChanged;
+  final ValueChanged<double> onReadingRateDelta;
 
   const _SettingsDialog({
     required this.displayType,
@@ -732,6 +965,7 @@ class _SettingsDialog extends StatelessWidget {
     required this.beepPeriodSec,
     required this.engineeringScaling,
     required this.screenReaderMode,
+    required this.realistic,
     required this.onDisplayType,
     required this.onQuantity,
     required this.onAuto,
@@ -741,9 +975,26 @@ class _SettingsDialog extends StatelessWidget {
     required this.onBeepEnabled,
     required this.onBeepMode,
     required this.onBeepPeriod,
+    required this.onBeepPeriodDelta,
     required this.onEngineeringScaling,
     required this.onScreenReader,
+    required this.onRealisticChanged,
+    required this.onReadingRateDelta,
   });
+
+  Widget _stepperRow(BuildContext context, {required String label, required String value, required VoidCallback onDec, required VoidCallback onInc, String? decLabel, String? incLabel}) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Row(
+        children: [
+          Expanded(child: Text(label, style: const TextStyle(fontWeight: FontWeight.w600))),
+          Semantics(button:true, label: decLabel ?? 'Snížit $label', child: IconButton(icon: const Icon(Icons.remove), onPressed: onDec, tooltip: decLabel)),
+          Semantics(label: '$label $value', child: Text(value, style: const TextStyle(fontWeight: FontWeight.bold))),
+          Semantics(button:true, label: incLabel ?? 'Zvýšit $label', child: IconButton(icon: const Icon(Icons.add), onPressed: onInc, tooltip: incLabel)),
+        ],
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -781,6 +1032,31 @@ class _SettingsDialog extends StatelessWidget {
                 onChanged: (v){ if(v!=null) onRange(v);},
               ),
             const Divider(),
+            Semantics(header:true, child: Text('Realistické zobrazení', style: const TextStyle(fontWeight: FontWeight.bold))),
+            SwitchListTile(title: const Text('Realistické zobrazení'), subtitle: const Text('Jitter, settling, přeskakování'), value: realistic.enabled, onChanged: (v){ onRealisticChanged(realistic.copyWith(enabled: v)); }),
+            if (realistic.enabled) ...[
+              _stepperRow(context, label: 'Čtení za sekundu', value: '${realistic.readingRateHz.toStringAsFixed(1)} S/s', onDec: ()=>onReadingRateDelta(-0.5), onInc: ()=>onReadingRateDelta(0.5), decLabel: 'Snížit čtení za sekundu', incLabel: 'Zvýšit čtení za sekundu'),
+              _stepperRow(context, label: 'Doba ustálení', value: '${(realistic.settlingMs/1000).toStringAsFixed(1)} s', onDec: (){ final nv = (realistic.settlingMs - 200).clamp(300, 1500); onRealisticChanged(realistic.copyWith(settlingMs: nv)); }, onInc: (){ final nv = (realistic.settlingMs + 200).clamp(300, 1500); onRealisticChanged(realistic.copyWith(settlingMs: nv)); }, decLabel: 'Zkrátit ustálení', incLabel: 'Prodloužit ustálení'),
+              SwitchListTile(title: const Text('Kolísání poslední číslice'), value: realistic.jitterEnabled, onChanged: (v){ onRealisticChanged(realistic.copyWith(jitterEnabled: v)); }),
+              if (realistic.jitterEnabled)
+                _stepperRow(context, label: 'Rozkmit kolísání', value: '${realistic.jitterSpanCounts} digit', onDec: (){ final nv = (realistic.jitterSpanCounts - 1).clamp(1, 5); onRealisticChanged(realistic.copyWith(jitterSpanCounts: nv)); }, onInc: (){ final nv = (realistic.jitterSpanCounts + 1).clamp(1, 5); onRealisticChanged(realistic.copyWith(jitterSpanCounts: nv)); }, decLabel: 'Snížit kolísání', incLabel: 'Zvýšit kolísání'),
+              SwitchListTile(title: const Text('Hunting autorange'), subtitle: const Text('Přeskakování rozsahů'), value: realistic.huntingEnabled, onChanged: (v){ onRealisticChanged(realistic.copyWith(huntingEnabled: v)); }),
+            ],
+            const Divider(),
+            Semantics(header:true, child: Text('Bargraf', style: const TextStyle(fontWeight: FontWeight.bold))),
+            SwitchListTile(title: const Text('Zobrazit bargraf'), value: realistic.bargraphEnabled, onChanged: (v){ onRealisticChanged(realistic.copyWith(bargraphEnabled: v)); }),
+            if (realistic.bargraphEnabled) ...[
+              const SizedBox(height: 8),
+              Semantics(header:true, child: Text('Počet dílků', style: const TextStyle(fontWeight: FontWeight.w600))),
+              ...BargraphSegments.values.map((s) => RadioListTile<BargraphSegments>(
+                title: Text(s.labelCs),
+                value: s,
+                groupValue: realistic.bargraphSegments,
+                onChanged: (v){ if(v!=null) onRealisticChanged(realistic.copyWith(bargraphSegments: v)); },
+              )),
+              SwitchListTile(title: const Text('Zvuková odezva bargrafu'), subtitle: const Text('Výška tónu podle výchylky'), value: realistic.bargraphSonification, onChanged: (v){ onRealisticChanged(realistic.copyWith(bargraphSonification: v)); }),
+            ],
+            const Divider(),
             Semantics(header:true, child: Text(l10n.settingsTheme, style: const TextStyle(fontWeight: FontWeight.bold))),
             RadioListTile<ThemeMode>(title: Text(l10n.themeSystem), value: ThemeMode.system, groupValue: themeMode, onChanged: (v){ if(v!=null) onTheme(v);}),
             RadioListTile<ThemeMode>(title: Text(l10n.themeLight), value: ThemeMode.light, groupValue: themeMode, onChanged: (v){ if(v!=null) onTheme(v);}),
@@ -793,16 +1069,7 @@ class _SettingsDialog extends StatelessWidget {
             RadioListTile<BeepMode>(title: Text(l10n.beepModeSingle), value: BeepMode.single, groupValue: beepMode, onChanged: (v){ if(v!=null) onBeepMode(v);}),
             RadioListTile<BeepMode>(title: Text(l10n.beepModePeriodic), value: BeepMode.periodic, groupValue: beepMode, onChanged: (v){ if(v!=null) onBeepMode(v);}),
             if (beepMode == BeepMode.periodic)
-              ListTile(
-                title: Text(l10n.beepPeriodLabel),
-                subtitle: Slider(
-                  min: 1.0, max: 5.0, divisions: 8,
-                  value: beepPeriodSec.clamp(1.0, 5.0),
-                  label: l10n.beepPeriod(beepPeriodSec.toStringAsFixed(1)),
-                  onChanged: (v){ onBeepPeriod((v*2).round()/2); },
-                ),
-                trailing: Text('${beepPeriodSec.toStringAsFixed(1)} s'),
-              ),
+              _stepperRow(context, label: l10n.beepPeriodLabel, value: '${beepPeriodSec.toStringAsFixed(1)} s', onDec: ()=>onBeepPeriodDelta(-0.5), onInc: ()=>onBeepPeriodDelta(0.5), decLabel: 'Zkrátit periodu pípání', incLabel: 'Prodloužit periodu pípání'),
             const Divider(),
             Semantics(header:true, child: Text('Režim čtečky', style: const TextStyle(fontWeight: FontWeight.bold))),
             RadioListTile<ScreenReaderMode>(title: Text(l10n.screenReaderAuto), value: ScreenReaderMode.auto, groupValue: screenReaderMode, onChanged: (v){ if(v!=null) onScreenReader(v);}),

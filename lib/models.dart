@@ -106,6 +106,80 @@ extension MeasurementQuantityExt on MeasurementQuantity {
 
 enum ScreenReaderMode { auto, on, off }
 
+enum BargraphSegments { s20, s40, s60 }
+
+extension BargraphSegmentsExt on BargraphSegments {
+  int get count {
+    switch (this) {
+      case BargraphSegments.s20:
+        return 20;
+      case BargraphSegments.s40:
+        return 40;
+      case BargraphSegments.s60:
+        return 60;
+    }
+  }
+
+  String get labelCs {
+    switch (this) {
+      case BargraphSegments.s20:
+        return '20 dílků';
+      case BargraphSegments.s40:
+        return '40 dílků';
+      case BargraphSegments.s60:
+        return '60 dílků';
+    }
+  }
+}
+
+class RealisticConfig {
+  final bool enabled;
+  final double readingRateHz; // 1.0 – 10.0, krok 0.5
+  final int settlingMs; // 300 – 1500
+  final bool jitterEnabled;
+  final int jitterSpanCounts; // 1 – 5
+  final bool huntingEnabled;
+  final bool bargraphEnabled;
+  final BargraphSegments bargraphSegments;
+  final bool bargraphSonification;
+
+  const RealisticConfig({
+    this.enabled = true,
+    this.readingRateHz = 3.0,
+    this.settlingMs = 800,
+    this.jitterEnabled = true,
+    this.jitterSpanCounts = 2,
+    this.huntingEnabled = true,
+    this.bargraphEnabled = true,
+    this.bargraphSegments = BargraphSegments.s40,
+    this.bargraphSonification = true,
+  });
+
+  RealisticConfig copyWith({
+    bool? enabled,
+    double? readingRateHz,
+    int? settlingMs,
+    bool? jitterEnabled,
+    int? jitterSpanCounts,
+    bool? huntingEnabled,
+    bool? bargraphEnabled,
+    BargraphSegments? bargraphSegments,
+    bool? bargraphSonification,
+  }) {
+    return RealisticConfig(
+      enabled: enabled ?? this.enabled,
+      readingRateHz: readingRateHz ?? this.readingRateHz,
+      settlingMs: settlingMs ?? this.settlingMs,
+      jitterEnabled: jitterEnabled ?? this.jitterEnabled,
+      jitterSpanCounts: jitterSpanCounts ?? this.jitterSpanCounts,
+      huntingEnabled: huntingEnabled ?? this.huntingEnabled,
+      bargraphEnabled: bargraphEnabled ?? this.bargraphEnabled,
+      bargraphSegments: bargraphSegments ?? this.bargraphSegments,
+      bargraphSonification: bargraphSonification ?? this.bargraphSonification,
+    );
+  }
+}
+
 class RangeOption {
   final String label;
   final double factor; // násobitel na základní jednotku
