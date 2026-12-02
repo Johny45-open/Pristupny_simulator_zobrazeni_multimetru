@@ -43,19 +43,26 @@ class BeepService {
   }
 
   /// Sonifikace bargrafu: přehraje tón s výškou 200 + fraction*800 Hz.
-  /// Použije overload.wav s posunem rychlosti přehrávání jako aproximace výšky
+  /// Použije change.wav s posunem rychlosti přehrávání jako aproximace výšky
   /// (bez generování sinusu – zachovává existující asset).
+  /// Odděleno od [_enabled] (OL pípání) – volající kontroluje RealisticConfig.
   Future<void> playBargraphTone(double fraction) async {
-    if (!_enabled) return;
     final f = fraction.clamp(0.0, 1.0);
     // playbackRate 0.5 .. 2.0 mapuje ~200-800 Hz při base ~400 Hz
     final rate = 0.5 + f * 1.5;
     try {
       await _tonePlayer.stop();
       await _tonePlayer.setVolume(0.7);
-      await _tonePlayer.setPlaybackRate(rate);
-      await _tonePlayer.play(AssetSource('sounds/change.wav'));
-      // krátký tón – zastav po 180ms aby nebyl táhlý při dragu
+      // setSource před setPlaybackRate pro spolehlivost na Androidu
+      try {
+        await _tonePlayer.setSource(AssetSource('sounds/change.wav'));
+        await _tonePlayer.setPlaybackRate(rate);
+        await _tonePlayer.resume();
+      } catch (_) {
+        await _tonePlayer.setPlaybackRate(rate);
+        await _tonePlayer.play(AssetSource('sounds/change.wav'));
+      }
+      // krátký tón – zastav po 180ms aby nebyl táhlý při dragu/auto
       Future.delayed(const Duration(milliseconds: 180), () {
         try { _tonePlayer.stop(); } catch (_) {}
       });

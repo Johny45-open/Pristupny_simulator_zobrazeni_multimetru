@@ -34,15 +34,19 @@ class BargraphWidget extends StatelessWidget {
 
     return Semantics(
       container: true,
+      slider: true,
       label: semanticsLabel,
       hint: 'Přejeďte prstem po bargrafu pro poslech výšky tónu, dvojité poklepání ohlásí hodnotu',
       value: '$pct %',
       increasedValue: '${(pct + 5).clamp(0, 100)} %',
       decreasedValue: '${(pct - 5).clamp(0, 100)} %',
       onIncrease: () {
+        // TalkBack swipe – přehraj tón posunu + ohlas
+        if (onSonify != null) onSonify!(((pct + 5).clamp(0, 100) / 100).toDouble());
         if (onAnnounce != null) onAnnounce!();
       },
       onDecrease: () {
+        if (onSonify != null) onSonify!(((pct - 5).clamp(0, 100) / 100).toDouble());
         if (onAnnounce != null) onAnnounce!();
       },
       onTap: onAnnounce,

@@ -49,6 +49,8 @@ class _MultimeterScreenState extends State<MultimeterScreen> with WidgetsBinding
   String? _lastTtsLocale;
   Timer? _debounceSpeak;
   bool _prevOverload = false;
+  Timer? _autoSonifyDebounce;
+  double _lastSonifiedFraction = -1;
 
   // Realistické zobrazení
   RealisticConfig _realistic = const RealisticConfig();
@@ -107,6 +109,7 @@ class _MultimeterScreenState extends State<MultimeterScreen> with WidgetsBinding
     _inputCtrl.dispose();
     _scrollCtrl.dispose();
     _debounceSpeak?.cancel();
+    _autoSonifyDebounce?.cancel();
     _readingTimer?.cancel();
     _blinkTimer?.cancel();
     _beep.dispose();
@@ -153,6 +156,7 @@ class _MultimeterScreenState extends State<MultimeterScreen> with WidgetsBinding
           bargraphEnabled: p.getBool('bargraphEnabled') ?? true,
           bargraphSegments: segs,
           bargraphSonification: p.getBool('bargraphSonification') ?? true,
+          bargraphAutoSonification: p.getBool('bargraphAutoSonification') ?? true,
         );
         _displayedRaw = _rawValue;
         _lastChangeTime = DateTime.now().subtract(Duration(milliseconds: _realistic.settlingMs + 100));
@@ -184,6 +188,7 @@ class _MultimeterScreenState extends State<MultimeterScreen> with WidgetsBinding
       await p.setBool('bargraphEnabled', _realistic.bargraphEnabled);
       await p.setInt('bargraphSegments', _realistic.bargraphSegments.index);
       await p.setBool('bargraphSonification', _realistic.bargraphSonification);
+      await p.setBool('bargraphAutoSonification', _realistic.bargraphAutoSonification);
     } catch (_) {}
   }
 
@@ -198,6 +203,7 @@ class _MultimeterScreenState extends State<MultimeterScreen> with WidgetsBinding
       if (_displayedRaw != _rawValue) {
         setState(() => _displayedRaw = _rawValue);
         _handleOverloadBeep();
+        _scheduleAutoSonify();
       }
       return;
     }
@@ -215,9 +221,11 @@ class _MultimeterScreenState extends State<MultimeterScreen> with WidgetsBinding
     if ((next - _displayedRaw).abs() > 1e-12 || elapsed < _realistic.settlingMs) {
       setState(() => _displayedRaw = next);
       _handleOverloadBeep();
+      _scheduleAutoSonify();
     } else if (_displayedRaw != _rawValue) {
       setState(() => _displayedRaw = _rawValue);
       _handleOverloadBeep();
+      _scheduleAutoSonify();
     }
   }
 
@@ -225,6 +233,7 @@ class _MultimeterScreenState extends State<MultimeterScreen> with WidgetsBinding
     _lastChangeTime = DateTime.now();
     // okamžitý první tik pro rychlou odezvu
     _onReadingTick();
+    _scheduleAutoSonify();
   }
 
   void _announceBargraph() {
@@ -239,8 +248,40 @@ class _MultimeterScreenState extends State<MultimeterScreen> with WidgetsBinding
     if (_realistic.bargraphSonification) _beep.playBargraphTone(fraction);
   }
 
+  void _triggerAutoSonify() {
+    if (!_realistic.bargraphEnabled || !_realistic.bargraphAutoSonification) return;
+    final f = _formatted;
+    // při OL nehraje auto-tón, OL má vlastní pípání
+    if (f.isOverload) return;
+    final fraction = RealisticDisplayController.bargraphFraction(f, _displayType);
+    // hystereze – nehrát při jitteru <2%
+    if ((_lastSonifiedFraction - fraction).abs() < 0.02 && _lastSonifiedFraction >= 0) return;
+    _lastSonifiedFraction = fraction;
+    _beep.playBargraphTone(fraction);
+  }
+
+  void _scheduleAutoSonify() {
+    if (!_realistic.bargraphEnabled || !_realistic.bargraphAutoSonification) return;
+    _autoSonifyDebounce?.cancel();
+    _autoSonifyDebounce = Timer(const Duration(milliseconds: 250), () {
+      if (!mounted) return;
+      _triggerAutoSonify();
+    });
+  }
+
   void _updateRealistic(RealisticConfig c) {
+    final wasAuto = _realistic.bargraphAutoSonification;
+    final wasEnabled = _realistic.bargraphEnabled;
     setState(() => _realistic = c);
+    if (!c.bargraphAutoSonification || !c.bargraphEnabled) {
+      _autoSonifyDebounce?.cancel();
+      if (!c.bargraphEnabled || (wasAuto && !c.bargraphAutoSonification)) {
+        _lastSonifiedFraction = -1;
+      }
+    } else if (!wasAuto && c.bargraphAutoSonification && wasEnabled) {
+      _lastSonifiedFraction = -1;
+      _scheduleAutoSonify();
+    }
     _savePrefs();
     _restartReadingTimer();
     _markChanged();
@@ -361,6 +402,7 @@ class _MultimeterScreenState extends State<MultimeterScreen> with WidgetsBinding
       _parseInput(s);
     });
     _handleOverloadBeep();
+    _scheduleAutoSonify();
     _debounceSpeak?.cancel();
     _debounceSpeak = Timer(const Duration(milliseconds: 400), () {
       final f = _formatted;
@@ -423,6 +465,7 @@ class _MultimeterScreenState extends State<MultimeterScreen> with WidgetsBinding
     _savePrefs();
     _beep.playChange();
     _handleOverloadBeep();
+    _scheduleAutoSonify();
     final l10n = AppLocalizations.of(context)!;
     speak(l10n.displayTypeChanged(t.labelCs), force: true);
     _scopeNode.requestFocus();
@@ -434,6 +477,7 @@ class _MultimeterScreenState extends State<MultimeterScreen> with WidgetsBinding
     _savePrefs();
     _beep.playChange();
     _handleOverloadBeep();
+    _scheduleAutoSonify();
     final l10n = AppLocalizations.of(context)!;
     if (_autoRange) {
       speak(l10n.autoEnabled, force: true);
@@ -458,6 +502,7 @@ class _MultimeterScreenState extends State<MultimeterScreen> with WidgetsBinding
     _savePrefs();
     _beep.playChange();
     _handleOverloadBeep();
+    _scheduleAutoSonify();
     final l10n = AppLocalizations.of(context)!;
     speak(l10n.rangeChanged(ranges[idx].label), force: true);
   }
@@ -485,6 +530,7 @@ class _MultimeterScreenState extends State<MultimeterScreen> with WidgetsBinding
     });
     _markChanged();
     _handleOverloadBeep();
+    _scheduleAutoSonify();
     final nf = _formatted;
     if (nf.isOverload) {
       speak(nf.isNegativeOverload ? 'Mínus OL' : 'OL', force: true);
@@ -517,6 +563,7 @@ class _MultimeterScreenState extends State<MultimeterScreen> with WidgetsBinding
     });
     _markChanged();
     _handleOverloadBeep();
+    _scheduleAutoSonify();
     speak(AppLocalizations.of(context)!.cleared, force: true);
   }
 
@@ -1054,7 +1101,13 @@ class _SettingsDialog extends StatelessWidget {
                 groupValue: realistic.bargraphSegments,
                 onChanged: (v){ if(v!=null) onRealisticChanged(realistic.copyWith(bargraphSegments: v)); },
               )),
-              SwitchListTile(title: const Text('Zvuková odezva bargrafu'), subtitle: const Text('Výška tónu podle výchylky'), value: realistic.bargraphSonification, onChanged: (v){ onRealisticChanged(realistic.copyWith(bargraphSonification: v)); }),
+              SwitchListTile(title: const Text('Zvuková odezva bargrafu (tažení prstem)'), subtitle: const Text('Výška tónu podle výchylky při dotyku'), value: realistic.bargraphSonification, onChanged: (v){ onRealisticChanged(realistic.copyWith(bargraphSonification: v)); }),
+              SwitchListTile(
+                title: const Text('Automatická sonifikace bargrafu'),
+                subtitle: const Text('Pípne automaticky při změně hodnoty, odděleně od pípání při OL'),
+                value: realistic.bargraphAutoSonification,
+                onChanged: (v){ onRealisticChanged(realistic.copyWith(bargraphAutoSonification: v)); },
+              ),
             ],
             const Divider(),
             Semantics(header:true, child: Text(l10n.settingsTheme, style: const TextStyle(fontWeight: FontWeight.bold))),

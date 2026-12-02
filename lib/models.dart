@@ -142,6 +142,7 @@ class RealisticConfig {
   final bool bargraphEnabled;
   final BargraphSegments bargraphSegments;
   final bool bargraphSonification;
+  final bool bargraphAutoSonification;
 
   const RealisticConfig({
     this.enabled = true,
@@ -153,6 +154,7 @@ class RealisticConfig {
     this.bargraphEnabled = true,
     this.bargraphSegments = BargraphSegments.s40,
     this.bargraphSonification = true,
+    this.bargraphAutoSonification = true,
   });
 
   RealisticConfig copyWith({
@@ -165,6 +167,7 @@ class RealisticConfig {
     bool? bargraphEnabled,
     BargraphSegments? bargraphSegments,
     bool? bargraphSonification,
+    bool? bargraphAutoSonification,
   }) {
     return RealisticConfig(
       enabled: enabled ?? this.enabled,
@@ -176,6 +179,7 @@ class RealisticConfig {
       bargraphEnabled: bargraphEnabled ?? this.bargraphEnabled,
       bargraphSegments: bargraphSegments ?? this.bargraphSegments,
       bargraphSonification: bargraphSonification ?? this.bargraphSonification,
+      bargraphAutoSonification: bargraphAutoSonification ?? this.bargraphAutoSonification,
     );
   }
 }
