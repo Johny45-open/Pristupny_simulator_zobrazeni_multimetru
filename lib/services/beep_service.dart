@@ -33,6 +33,15 @@ class BeepService {
     } catch (_) {}
   }
 
+  Future<void> playContinuity() async {
+    if (!_enabled) return;
+    try {
+      await _player.stop();
+      await _player.setVolume(1.0);
+      await _player.play(AssetSource('sounds/continuity.wav'));
+    } catch (_) {}
+  }
+
   Future<void> playChange() async {
     if (!_enabled) return;
     try {
@@ -69,15 +78,18 @@ class BeepService {
     } catch (_) {}
   }
 
-  void startPeriodic({required bool Function() isStillOverload}) {
+  void startPeriodic({
+    required bool Function() isStillActive,
+    required Future<void> Function() play,
+  }) {
     if (!_enabled || _mode != BeepMode.periodic) return;
     stopPeriodic();
     _periodicTimer = Timer.periodic(_period, (_) async {
-      if (!isStillOverload()) {
+      if (!isStillActive()) {
         stopPeriodic();
         return;
       }
-      await playOverloadSingle();
+      await play();
     });
   }
 

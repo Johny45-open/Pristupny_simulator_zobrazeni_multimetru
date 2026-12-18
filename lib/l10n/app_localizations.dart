@@ -78,8 +78,7 @@ abstract class AppLocalizations {
   /// delegates.
   ///
   /// Returns a list of localizations delegates containing this delegate along with
-  /// GlobalMaterialLocalizations.delegate, GlobalCupertinoLocalizations.delegate,
-  /// and GlobalWidgetsLocalizations.delegate.
+  /// GlobalMaterialLocalizations.delegates.
   ///
   /// Additional delegates can be added by appending to this list in
   /// MaterialApp. This list does not have to be used at all if a custom list
@@ -87,9 +86,7 @@ abstract class AppLocalizations {
   static const List<LocalizationsDelegate<dynamic>> localizationsDelegates =
       <LocalizationsDelegate<dynamic>>[
         delegate,
-        GlobalMaterialLocalizations.delegate,
-        GlobalCupertinoLocalizations.delegate,
-        GlobalWidgetsLocalizations.delegate,
+        ...GlobalMaterialLocalizations.delegates,
       ];
 
   /// A list of this localizations delegate's supported locales.
@@ -359,7 +356,7 @@ abstract class AppLocalizations {
   /// No description provided for @helpText.
   ///
   /// In cs, this message translates to:
-  /// **'Simulátor zobrazuje, jak by reálný multimetr zobrazil zadanou hodnotu na sedmisegmentovém displeji.\\n\\nOvládání klávesnicí:\\n- Číslice, tečka, mínus: zadání hodnoty\\n- V, A, R, C, F, T, D, K: veličina (napětí, proud, odpor, kapacita, frekvence, teplota, dioda, kontinuita)\\n- Ctrl+1 až Ctrl+5: typ displeje 1999/3999/5999/9999/19999\\n- PageUp/PageDown: přepnutí rozsahu\\n- M: přepnout AUTO/manuál\\n- Šipky nahoru/dolů: krokování hodnoty\\n- Ctrl+čárka: nastavení\\n- Ctrl+T: motiv\\n- F1: nápověda\\n- Escape: vymazat'**
+  /// **'Simulátor zobrazuje, jak by reálný multimetr zobrazil zadanou hodnotu na sedmisegmentovém displeji.\\n\\nOvládání klávesnicí:\\n- Číslice, tečka, mínus: zadání hodnoty\\n- V, A, R, C, F, T, D, K: veličina (napětí, proud, odpor, kapacita, frekvence, teplota, dioda, kontinuita)\\n- Ctrl+1 až Ctrl+5: typ displeje 1999/3999/5999/9999/19999\\n- PageUp/PageDown: přepnutí rozsahu\\n- M: přepnout AUTO/manuál\\n- Šipky nahoru/dolů: krokování hodnoty\\n- Ctrl+čárka: nastavení\\n- Ctrl+T: motiv\\n- F1: nápověda\\n- Escape: vymazat\\n\\nV režimu kontinuitě pípá, je-li zadaný odpor menší než 10 ohmů.'**
   String get helpText;
 
   /// No description provided for @close.
@@ -497,13 +494,13 @@ abstract class AppLocalizations {
   /// No description provided for @beepModeSingle.
   ///
   /// In cs, this message translates to:
-  /// **'Jednorázově při přetečení'**
+  /// **'Jednorázově při přetečení a kontinuitě'**
   String get beepModeSingle;
 
   /// No description provided for @beepModePeriodic.
   ///
   /// In cs, this message translates to:
-  /// **'Opakovaně při přetečení'**
+  /// **'Opakovaně při přetečení a kontinuitě'**
   String get beepModePeriodic;
 
   /// No description provided for @beepPeriod.

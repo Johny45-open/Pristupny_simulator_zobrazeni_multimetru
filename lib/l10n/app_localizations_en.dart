@@ -156,7 +156,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get helpText =>
-      'Simulator shows how a real multimeter would display the entered value on a seven-segment display.\\n\\nKeyboard:\\n- Digits, dot, minus: enter value\\n- V, A, R, C, F, T, D, K: quantity\\n- Ctrl+1..5: display 1999/3999/5999/9999/19999\\n- PageUp/PageDown: range\\n- M: toggle AUTO/manual\\n- Arrows up/down: step value\\n- Ctrl+comma: settings\\n- Ctrl+T: theme\\n- F1: help\\n- Escape: clear';
+      'Simulator shows how a real multimeter would display the entered value on a seven-segment display.\\n\\nKeyboard:\\n- Digits, dot, minus: enter value\\n- V, A, R, C, F, T, D, K: quantity\\n- Ctrl+1..5: display 1999/3999/5999/9999/19999\\n- PageUp/PageDown: range\\n- M: toggle AUTO/manual\\n- Arrows up/down: step value\\n- Ctrl+comma: settings\\n- Ctrl+T: theme\\n- F1: help\\n- Escape: clear\\n\\nIn continuity mode it beeps when the entered resistance is below 10 ohms.';
 
   @override
   String get close => 'Close';
@@ -225,10 +225,10 @@ class AppLocalizationsEn extends AppLocalizations {
   String get beepDisabled => 'Beep disabled';
 
   @override
-  String get beepModeSingle => 'Single on overload';
+  String get beepModeSingle => 'Single on overload and continuity';
 
   @override
-  String get beepModePeriodic => 'Periodic on overload';
+  String get beepModePeriodic => 'Periodic on overload and continuity';
 
   @override
   String beepPeriod(Object seconds) {

@@ -156,7 +156,7 @@ class AppLocalizationsCs extends AppLocalizations {
 
   @override
   String get helpText =>
-      'Simulátor zobrazuje, jak by reálný multimetr zobrazil zadanou hodnotu na sedmisegmentovém displeji.\\n\\nOvládání klávesnicí:\\n- Číslice, tečka, mínus: zadání hodnoty\\n- V, A, R, C, F, T, D, K: veličina (napětí, proud, odpor, kapacita, frekvence, teplota, dioda, kontinuita)\\n- Ctrl+1 až Ctrl+5: typ displeje 1999/3999/5999/9999/19999\\n- PageUp/PageDown: přepnutí rozsahu\\n- M: přepnout AUTO/manuál\\n- Šipky nahoru/dolů: krokování hodnoty\\n- Ctrl+čárka: nastavení\\n- Ctrl+T: motiv\\n- F1: nápověda\\n- Escape: vymazat';
+      'Simulátor zobrazuje, jak by reálný multimetr zobrazil zadanou hodnotu na sedmisegmentovém displeji.\\n\\nOvládání klávesnicí:\\n- Číslice, tečka, mínus: zadání hodnoty\\n- V, A, R, C, F, T, D, K: veličina (napětí, proud, odpor, kapacita, frekvence, teplota, dioda, kontinuita)\\n- Ctrl+1 až Ctrl+5: typ displeje 1999/3999/5999/9999/19999\\n- PageUp/PageDown: přepnutí rozsahu\\n- M: přepnout AUTO/manuál\\n- Šipky nahoru/dolů: krokování hodnoty\\n- Ctrl+čárka: nastavení\\n- Ctrl+T: motiv\\n- F1: nápověda\\n- Escape: vymazat\\n\\nV režimu kontinuitě pípá, je-li zadaný odpor menší než 10 ohmů.';
 
   @override
   String get close => 'Zavřít';
@@ -225,10 +225,10 @@ class AppLocalizationsCs extends AppLocalizations {
   String get beepDisabled => 'Pípání vypnuto';
 
   @override
-  String get beepModeSingle => 'Jednorázově při přetečení';
+  String get beepModeSingle => 'Jednorázově při přetečení a kontinuitě';
 
   @override
-  String get beepModePeriodic => 'Opakovaně při přetečení';
+  String get beepModePeriodic => 'Opakovaně při přetečení a kontinuitě';
 
   @override
   String beepPeriod(Object seconds) {

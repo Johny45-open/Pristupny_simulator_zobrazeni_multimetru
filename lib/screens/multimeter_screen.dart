@@ -5,6 +5,7 @@ import 'package:flutter_tts/flutter_tts.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models.dart';
 import '../services/beep_service.dart';
+import '../services/continuity_service.dart';
 import '../services/formatting_service.dart';
 import '../services/realistic_display_service.dart';
 import '../widgets/seven_segment_display.dart';
@@ -49,6 +50,7 @@ class _MultimeterScreenState extends State<MultimeterScreen> with WidgetsBinding
   String? _lastTtsLocale;
   Timer? _debounceSpeak;
   bool _prevOverload = false;
+  bool _prevContinuity = false;
   Timer? _autoSonifyDebounce;
   double _lastSonifiedFraction = -1;
 
@@ -199,6 +201,7 @@ class _MultimeterScreenState extends State<MultimeterScreen> with WidgetsBinding
   }
 
   void _onReadingTick() {
+    _handleContinuityBeep();
     if (!_realistic.enabled) {
       if (_displayedRaw != _rawValue) {
         setState(() => _displayedRaw = _rawValue);
@@ -288,24 +291,72 @@ class _MultimeterScreenState extends State<MultimeterScreen> with WidgetsBinding
     _beep.playChange();
   }
 
+  bool get _isContinuity =>
+      _quantity == MeasurementQuantity.continuity && ContinuityService.isContinuity(_rawValue);
+
+  void _handleContinuityBeep() {
+    final now = _isContinuity;
+    if (now) {
+      if (!_prevContinuity) {
+        _beep.playContinuity();
+        _startContinuityPeriodic();
+      } else if (_beepMode == BeepMode.periodic &&
+          _beep.period.inMilliseconds != (_beepPeriodSec * 1000).round()) {
+        _startContinuityPeriodic();
+      }
+    } else if (_prevContinuity) {
+      _beep.stopPeriodic();
+    }
+    _prevContinuity = now;
+  }
+
+  void _startContinuityPeriodic() {
+    if (_beepMode != BeepMode.periodic) return;
+    _beep.startPeriodic(
+      isStillActive: () => _isContinuity,
+      play: _beep.playContinuity,
+    );
+  }
+
+  void _syncBeeps() {
+    final continuity = _isContinuity;
+    final overload = !continuity && _formatted.isOverload;
+    _prevContinuity = false;
+    _prevOverload = false;
+    if (!continuity && !overload) {
+      _beep.stopPeriodic();
+    }
+    _handleContinuityBeep();
+    _handleOverloadBeep();
+  }
+
   void _handleOverloadBeep() {
     final f = _formatted;
     final now = f.isOverload;
-    if (now && !_prevOverload) {
-      // přechod do OL/-OL - pípnout okamžitě (stejný tón pro obě dle bodu 3)
+    final continuity = _quantity == MeasurementQuantity.continuity;
+    if (now && !_prevOverload && !continuity) {
       _beep.playOverloadSingle();
       if (_beepMode == BeepMode.periodic) {
-        _beep.startPeriodic(isStillOverload: () => _formatted.isOverload);
+        _beep.startPeriodic(
+          isStillActive: () => _formatted.isOverload,
+          play: _beep.playOverloadSingle,
+        );
       }
     } else if (!now && _prevOverload) {
       _beep.stopPeriodic();
     }
-    // pokud se změnila perioda za běhu, restartovat timer
-    if (now && _beepMode == BeepMode.periodic && _beep.period.inMilliseconds != (_beepPeriodSec * 1000).round()) {
-      _beep.configure(enabled: _beepEnabled, mode: _beepMode, period: Duration(milliseconds: (_beepPeriodSec * 1000).round()));
-      _beep.startPeriodic(isStillOverload: () => _formatted.isOverload);
+    if (now && continuity) {
+      _beep.stopPeriodic();
     }
-    _prevOverload = now;
+    if (now && !continuity && _beepMode == BeepMode.periodic &&
+        _beep.period.inMilliseconds != (_beepPeriodSec * 1000).round()) {
+      _beep.configure(enabled: _beepEnabled, mode: _beepMode, period: Duration(milliseconds: (_beepPeriodSec * 1000).round()));
+      _beep.startPeriodic(
+        isStillActive: () => _formatted.isOverload,
+        play: _beep.playOverloadSingle,
+      );
+    }
+    _prevOverload = now && !continuity;
   }
 
   bool get _isScreenReaderActive {
@@ -402,6 +453,7 @@ class _MultimeterScreenState extends State<MultimeterScreen> with WidgetsBinding
       _parseInput(s);
     });
     _handleOverloadBeep();
+    _handleContinuityBeep();
     _scheduleAutoSonify();
     _debounceSpeak?.cancel();
     _debounceSpeak = Timer(const Duration(milliseconds: 400), () {
@@ -733,10 +785,10 @@ class _MultimeterScreenState extends State<MultimeterScreen> with WidgetsBinding
         onRange: (v){ setState((){ _manualRange=v; _autoRange=false; }); _markChanged(); _savePrefs(); Navigator.pop(ctx); _scopeNode.requestFocus(); speak(l10n.rangeChanged(v.label), force:true); },
         onTheme: (v){ widget.onThemeModeChanged(v); Navigator.pop(ctx); _scopeNode.requestFocus(); },
         onTts: (v){ setState(()=>_ttsEnabled=v); _savePrefs(); Navigator.pop(ctx); _scopeNode.requestFocus(); },
-        onBeepEnabled: (v){ setState(()=>_beepEnabled=v); _beep.configure(enabled: v, mode: _beepMode, period: Duration(milliseconds: (_beepPeriodSec*1000).round())); _savePrefs(); Navigator.pop(ctx); _scopeNode.requestFocus(); },
-        onBeepMode: (v){ setState(()=>_beepMode=v); _beep.configure(enabled: _beepEnabled, mode: v, period: Duration(milliseconds: (_beepPeriodSec*1000).round())); _savePrefs(); if(v==BeepMode.periodic && _formatted.isOverload) _beep.startPeriodic(isStillOverload: ()=>_formatted.isOverload); else _beep.stopPeriodic(); Navigator.pop(ctx); _scopeNode.requestFocus(); },
-        onBeepPeriod: (v){ setState(()=>_beepPeriodSec=v); _beep.configure(enabled: _beepEnabled, mode: _beepMode, period: Duration(milliseconds: (v*1000).round())); _savePrefs(); _beep.playChange(); speak('${v.toStringAsFixed(1)} s', force:true); },
-        onBeepPeriodDelta: (delta){ double nv = (_beepPeriodSec + delta).clamp(1.0, 5.0); nv = (nv*2).round()/2; setState(()=>_beepPeriodSec=nv); _beep.configure(enabled: _beepEnabled, mode: _beepMode, period: Duration(milliseconds: (nv*1000).round())); _savePrefs(); _beep.playChange(); },
+        onBeepEnabled: (v){ setState(()=>_beepEnabled=v); _beep.configure(enabled: v, mode: _beepMode, period: Duration(milliseconds: (_beepPeriodSec*1000).round())); _savePrefs(); _syncBeeps(); Navigator.pop(ctx); _scopeNode.requestFocus(); },
+        onBeepMode: (v){ setState(()=>_beepMode=v); _beep.configure(enabled: _beepEnabled, mode: v, period: Duration(milliseconds: (_beepPeriodSec*1000).round())); _savePrefs(); _syncBeeps(); Navigator.pop(ctx); _scopeNode.requestFocus(); },
+        onBeepPeriod: (v){ setState(()=>_beepPeriodSec=v); _beep.configure(enabled: _beepEnabled, mode: _beepMode, period: Duration(milliseconds: (v*1000).round())); _savePrefs(); _syncBeeps(); _beep.playChange(); speak('${v.toStringAsFixed(1)} s', force:true); },
+        onBeepPeriodDelta: (delta){ double nv = (_beepPeriodSec + delta).clamp(1.0, 5.0); nv = (nv*2).round()/2; setState(()=>_beepPeriodSec=nv); _beep.configure(enabled: _beepEnabled, mode: _beepMode, period: Duration(milliseconds: (nv*1000).round())); _savePrefs(); _syncBeeps(); _beep.playChange(); },
         onEngineeringScaling: (v){ setState(()=>_engineeringScaling=v); _markChanged(); _savePrefs(); _handleOverloadBeep(); Navigator.pop(ctx); _scopeNode.requestFocus(); },
         onScreenReader: (v){ setState(()=>_screenReaderMode=v); _savePrefs(); Navigator.pop(ctx); _scopeNode.requestFocus(); },
         onRealisticChanged: (c){ _updateRealistic(c); },
