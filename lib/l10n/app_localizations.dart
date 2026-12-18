@@ -532,6 +532,42 @@ abstract class AppLocalizations {
   /// In cs, this message translates to:
   /// **'Vypnuto'**
   String get engineeringScalingOff;
+
+  /// No description provided for @settling.
+  ///
+  /// In cs, this message translates to:
+  /// **'Měření…'**
+  String get settling;
+
+  /// No description provided for @prefixMilli.
+  ///
+  /// In cs, this message translates to:
+  /// **'mili'**
+  String get prefixMilli;
+
+  /// No description provided for @prefixKilo.
+  ///
+  /// In cs, this message translates to:
+  /// **'kilo'**
+  String get prefixKilo;
+
+  /// No description provided for @prefixMega.
+  ///
+  /// In cs, this message translates to:
+  /// **'mega'**
+  String get prefixMega;
+
+  /// No description provided for @prefixMicro.
+  ///
+  /// In cs, this message translates to:
+  /// **'mikro'**
+  String get prefixMicro;
+
+  /// No description provided for @prefixNano.
+  ///
+  /// In cs, this message translates to:
+  /// **'nano'**
+  String get prefixNano;
 }
 
 class _AppLocalizationsDelegate

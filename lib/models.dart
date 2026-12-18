@@ -60,7 +60,36 @@ enum MeasurementQuantity {
   continuity,
 }
 
+/// Slovník přípon pro jednotlivá měření – centrální zdroj pravdy.
+/// Prázdný řetězec znamená základní jednotku bez předpony.
+/// Používá se pro ověření předpon ([MeasurementQuantityExt.unitCs]) i pro
+/// vyslovování jednotek v hlasovém výstupu (viz `lib/l10n/spoken_units.dart`).
+const Map<MeasurementQuantity, List<String>> quantityPrefixes = {
+  MeasurementQuantity.voltage: ['m', '', 'k'],
+  MeasurementQuantity.current: ['µ', 'm', '', 'k'],
+  MeasurementQuantity.resistance: ['', 'k', 'M'],
+  MeasurementQuantity.capacitance: ['n', 'µ', 'm', ''],
+  MeasurementQuantity.frequency: ['', 'k', 'M'],
+  MeasurementQuantity.temperature: <String>[],
+  MeasurementQuantity.diode: <String>[],
+  MeasurementQuantity.continuity: <String>[],
+};
+
+/// Symboly základních (bezpredponových) jednotek pro jednotlivá měření.
+const Map<MeasurementQuantity, String> quantityBaseUnit = {
+  MeasurementQuantity.voltage: 'V',
+  MeasurementQuantity.current: 'A',
+  MeasurementQuantity.resistance: 'Ω',
+  MeasurementQuantity.capacitance: 'F',
+  MeasurementQuantity.frequency: 'Hz',
+  MeasurementQuantity.temperature: '°C',
+  MeasurementQuantity.diode: 'V',
+  MeasurementQuantity.continuity: 'Ω',
+};
+
 extension MeasurementQuantityExt on MeasurementQuantity {
+  /// Český název veličiny. (V UI se používají lokalizované `l10n.quantity*`,
+  /// tenhle getter je zde pro případ použití mimo čtečku.)
   String labelCs() {
     switch (this) {
       case MeasurementQuantity.voltage:
@@ -82,25 +111,14 @@ extension MeasurementQuantityExt on MeasurementQuantity {
     }
   }
 
+  /// Předpony, které toto měření smí použít (viz [quantityPrefixes]).
+  List<String> get prefixes => quantityPrefixes[this] ?? const <String>[];
+
+  /// Jednotka jako symbol: `unitCs('m')` → „mV“, `unitCs('')` → „V“.
+  /// Měření bez předpon (teplota, dioda, kontinuita) předponu ignoruje.
   String unitCs(String prefix) {
-    switch (this) {
-      case MeasurementQuantity.voltage:
-        return '${prefix}V';
-      case MeasurementQuantity.current:
-        return '${prefix}A';
-      case MeasurementQuantity.resistance:
-        return '${prefix}Ω';
-      case MeasurementQuantity.capacitance:
-        return '${prefix}F';
-      case MeasurementQuantity.frequency:
-        return '${prefix}Hz';
-      case MeasurementQuantity.temperature:
-        return '°C';
-      case MeasurementQuantity.diode:
-        return 'V';
-      case MeasurementQuantity.continuity:
-        return 'Ω';
-    }
+    final base = quantityBaseUnit[this]!;
+    return prefixes.isEmpty ? base : '$prefix$base';
   }
 }
 

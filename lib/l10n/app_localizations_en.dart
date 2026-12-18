@@ -246,4 +246,22 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get engineeringScalingOff => 'Off';
+
+  @override
+  String get settling => 'Measuring…';
+
+  @override
+  String get prefixMilli => 'milli';
+
+  @override
+  String get prefixKilo => 'kilo';
+
+  @override
+  String get prefixMega => 'mega';
+
+  @override
+  String get prefixMicro => 'micro';
+
+  @override
+  String get prefixNano => 'nano';
 }

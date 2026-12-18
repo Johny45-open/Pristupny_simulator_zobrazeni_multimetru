@@ -11,6 +11,7 @@ import '../services/realistic_display_service.dart';
 import '../widgets/seven_segment_display.dart';
 import '../widgets/bargraph.dart';
 import '../l10n/app_localizations.dart';
+import '../l10n/spoken_units.dart';
 
 class MultimeterScreen extends StatefulWidget {
   final ThemeMode themeMode;
@@ -240,13 +241,15 @@ class _MultimeterScreenState extends State<MultimeterScreen> with WidgetsBinding
   }
 
   void _announceBargraph() {
+    final l10n = AppLocalizations.of(context)!;
     final f = _formatted;
     final fraction = RealisticDisplayController.bargraphFraction(f, _displayType);
     final active = RealisticDisplayController.activeSegments(fraction, _realistic.bargraphSegments.count);
     final pct = (fraction * 100).round();
+    final unit = l10n.spokenUnit(_quantity, f.unitText);
     final text = f.isOverload
         ? 'Bargraf přetečení, $active z ${_realistic.bargraphSegments.count}'
-        : 'Bargraf $active z ${_realistic.bargraphSegments.count} dílků, $pct procent, ${f.segmentText} ${f.unitText}';
+        : 'Bargraf $active z ${_realistic.bargraphSegments.count} dílků, $pct procent, ${f.segmentText} $unit';
     speak(text, force: true);
     if (_realistic.bargraphSonification) _beep.playBargraphTone(fraction);
   }
@@ -457,9 +460,11 @@ class _MultimeterScreenState extends State<MultimeterScreen> with WidgetsBinding
     _scheduleAutoSonify();
     _debounceSpeak?.cancel();
     _debounceSpeak = Timer(const Duration(milliseconds: 400), () {
+      if (!mounted) return;
       final f = _formatted;
       if (f.isOverload) {
-        speak(f.isNegativeOverload ? 'Mínus OL, přetečení, ${f.unitText}' : 'OL, přetečení, ${f.unitText}', force: true);
+        final unit = AppLocalizations.of(context)!.spokenUnit(_quantity, f.unitText);
+        speak(f.isNegativeOverload ? 'Mínus OL, přetečení, $unit' : 'OL, přetečení, $unit', force: true);
       }
     });
   }
@@ -534,7 +539,7 @@ class _MultimeterScreenState extends State<MultimeterScreen> with WidgetsBinding
     if (_autoRange) {
       speak(l10n.autoEnabled, force: true);
     } else {
-      final r = _manualRange?.label ?? '';
+      final r = _manualRange == null ? '' : l10n.spokenUnit(_quantity, _manualRange!.label);
       speak(l10n.autoDisabled(r), force: true);
     }
   }
@@ -556,7 +561,7 @@ class _MultimeterScreenState extends State<MultimeterScreen> with WidgetsBinding
     _handleOverloadBeep();
     _scheduleAutoSonify();
     final l10n = AppLocalizations.of(context)!;
-    speak(l10n.rangeChanged(ranges[idx].label), force: true);
+    speak(l10n.rangeChanged(l10n.spokenUnit(_quantity, ranges[idx].label)), force: true);
   }
 
   void _stepValue(double delta) {
@@ -752,6 +757,8 @@ class _MultimeterScreenState extends State<MultimeterScreen> with WidgetsBinding
     showDialog<void>(
       context: context,
       builder: (c) => AlertDialog(
+        // semanticLabel = název trasy pro čtečku: „Nápověda“ místo „Upozornění“
+        semanticLabel: l10n.helpTitle,
         title: Semantics(header: true, child: Text(l10n.helpTitle)),
         content: SingleChildScrollView(child: Text(l10n.helpText)),
         actions: [TextButton(onPressed: () { Navigator.pop(c); _scopeNode.requestFocus(); }, child: Text(l10n.close))],
@@ -782,7 +789,7 @@ class _MultimeterScreenState extends State<MultimeterScreen> with WidgetsBinding
         onDisplayType: (v) { setState(()=>_displayType=v); _markChanged(); _savePrefs(); Navigator.pop(ctx); _scopeNode.requestFocus(); speak(l10n.displayTypeChanged(v.labelCs), force:true); },
         onQuantity: (v){ _setQuantity(v); Navigator.pop(ctx); _scopeNode.requestFocus(); },
         onAuto: (v){ setState(()=>_autoRange=v); _markChanged(); _savePrefs(); _handleOverloadBeep(); Navigator.pop(ctx); _scopeNode.requestFocus(); },
-        onRange: (v){ setState((){ _manualRange=v; _autoRange=false; }); _markChanged(); _savePrefs(); Navigator.pop(ctx); _scopeNode.requestFocus(); speak(l10n.rangeChanged(v.label), force:true); },
+        onRange: (v){ setState((){ _manualRange=v; _autoRange=false; }); _markChanged(); _savePrefs(); Navigator.pop(ctx); _scopeNode.requestFocus(); speak(l10n.rangeChanged(l10n.spokenUnit(_quantity, v.label)), force:true); },
         onTheme: (v){ widget.onThemeModeChanged(v); Navigator.pop(ctx); _scopeNode.requestFocus(); },
         onTts: (v){ setState(()=>_ttsEnabled=v); _savePrefs(); Navigator.pop(ctx); _scopeNode.requestFocus(); },
         onBeepEnabled: (v){ setState(()=>_beepEnabled=v); _beep.configure(enabled: v, mode: _beepMode, period: Duration(milliseconds: (_beepPeriodSec*1000).round())); _savePrefs(); _syncBeeps(); Navigator.pop(ctx); _scopeNode.requestFocus(); },
@@ -801,9 +808,18 @@ class _MultimeterScreenState extends State<MultimeterScreen> with WidgetsBinding
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context)!;
     final f = _formatted;
+    // Co čtečka ohlásí: hodnota + vyslovená jednotka („milivolt“, ne „mV“)
     final displaySemantics = f.isOverload
-        ? (f.isNegativeOverload ? l10n.minusOverloadShort : l10n.overloadShort) + ', ' + l10n.displayOverload
-        : l10n.displayValueSemantics(f.unitText, f.segmentText);
+        ? '${f.isNegativeOverload ? l10n.minusOverloadShort : l10n.overloadShort}, ${l10n.displayOverload}'
+        : l10n.displayValueSemantics(l10n.spokenUnit(_quantity, f.unitText), f.segmentText);
+    // Doplnění do hintu: label zůstává krátký, aby se při každé změně hodnoty
+    // neohlašoval celý popis displeje znovu a bez duplicit
+    final rangeText = _autoRange ? l10n.rangeAuto : (f.usedRange?.label ?? l10n.rangeManual);
+    final settling = _realistic.enabled &&
+        DateTime.now().difference(_lastChangeTime).inMilliseconds < _realistic.settlingMs;
+    final displayHint = settling
+        ? '${l10n.rangeLabel} $rangeText, ${_displayType.labelCs}, ${l10n.settling}'
+        : '${l10n.rangeLabel} $rangeText, ${_displayType.labelCs}';
 
     // CallbackShortcuts zajistí, že zkratky fungují i když má fokus TextField/Chip/Dropdown
     final shortcuts = <SingleActivator, VoidCallback>{
@@ -874,7 +890,7 @@ class _MultimeterScreenState extends State<MultimeterScreen> with WidgetsBinding
                   container: true,
                   readOnly: true,
                   label: '${l10n.displayLabel}, $displaySemantics',
-                  hint: l10n.displayValueSemantics(f.unitText, f.segmentText),
+                  hint: displayHint,
                   child: Container(
                     padding: const EdgeInsets.symmetric(vertical: 20, horizontal: 12),
                     decoration: BoxDecoration(
@@ -914,21 +930,28 @@ class _MultimeterScreenState extends State<MultimeterScreen> with WidgetsBinding
                           ),
                         ],
                         const SizedBox(height: 8),
-                        // jednotka + rozsah + čtení/s
-                        Text(
-                          '${f.unitText}  •  ${_autoRange ? l10n.rangeAuto : f.usedRange?.label ?? ''}  •  ${_displayType.labelCs}  •  ${_realistic.readingRateHz.toStringAsFixed(1)} S/s',
-                          textAlign: TextAlign.center,
-                          style: TextStyle(color: Colors.redAccent.shade100, fontSize: 14, fontWeight: FontWeight.w600),
+                        // jednotka + rozsah + čtení/s – jen pro vidící,
+                        // pro čtečku je informace v labelu/hintu displeje
+                        ExcludeSemantics(
+                          child: Text(
+                            '${f.unitText}  •  $rangeText  •  ${_displayType.labelCs}  •  ${_realistic.readingRateHz.toStringAsFixed(1)} S/s',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(color: Colors.redAccent.shade100, fontSize: 14, fontWeight: FontWeight.w600),
+                          ),
                         ),
-                        if (_realistic.enabled && DateTime.now().difference(_lastChangeTime).inMilliseconds < _realistic.settlingMs)
-                          Padding(
-                            padding: const EdgeInsets.only(top: 4),
-                            child: Text('Měření…', style: TextStyle(color: Colors.amberAccent.shade100, fontSize: 11)),
+                        if (settling)
+                          ExcludeSemantics(
+                            child: Padding(
+                              padding: const EdgeInsets.only(top: 4),
+                              child: Text(l10n.settling, style: TextStyle(color: Colors.amberAccent.shade100, fontSize: 11)),
+                            ),
                           ),
                         if (f.isOverload)
-                          Padding(
-                            padding: const EdgeInsets.only(top: 6),
-                            child: Text(l10n.displayOverload, style: const TextStyle(color: Colors.orangeAccent, fontWeight: FontWeight.bold)),
+                          ExcludeSemantics(
+                            child: Padding(
+                              padding: const EdgeInsets.only(top: 6),
+                              child: Text(l10n.displayOverload, style: const TextStyle(color: Colors.orangeAccent, fontWeight: FontWeight.bold)),
+                            ),
                           ),
                       ],
                     ),
@@ -1099,6 +1122,8 @@ class _SettingsDialog extends StatelessWidget {
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context)!;
     return AlertDialog(
+      // semanticLabel = název trasy pro čtečku: „Nastavení“ místo „Upozornění“
+      semanticLabel: l10n.settingsTitle,
       title: Semantics(header:true, child: Text(l10n.settingsTitle)),
       content: SingleChildScrollView(
         child: Column(

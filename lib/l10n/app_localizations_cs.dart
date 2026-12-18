@@ -246,4 +246,22 @@ class AppLocalizationsCs extends AppLocalizations {
 
   @override
   String get engineeringScalingOff => 'Vypnuto';
+
+  @override
+  String get settling => 'Měření…';
+
+  @override
+  String get prefixMilli => 'mili';
+
+  @override
+  String get prefixKilo => 'kilo';
+
+  @override
+  String get prefixMega => 'mega';
+
+  @override
+  String get prefixMicro => 'mikro';
+
+  @override
+  String get prefixNano => 'nano';
 }
